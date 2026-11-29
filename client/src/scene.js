@@ -464,5 +464,6 @@ export function createWorld(container, hooks = {}) {
     scene, camera, setScene, update,
     fogDensity: () => scene.fog.density,
     weatherAmount: (kind) => weather.amount(kind),
+    weather,
   };
 }

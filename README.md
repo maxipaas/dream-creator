@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/night-sea.jpg" width="900" alt="A whale, a jellyfish and a fish floating above a sea of light particles at night">
+  <img src="docs/demo.gif" width="900" alt="Spoken dreams forming in the world: a whale over a night sea, a horse in a desert and an owl in a thunderstorm, each condensing from particles into a solid model">
 </p>
 
 ## The idea

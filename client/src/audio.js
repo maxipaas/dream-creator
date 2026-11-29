@@ -41,7 +41,7 @@ const PROGRESSIONS = {
 let ctx = null;
 let step = 0, nextStep = 0, nextSwell = 0;
 let choir, choirVoices;
-let master, reverb, wet, dry;
+let master, comp, reverb, wet, dry;
 let pad, padFilter, padVoices, sub, subGain, glass, glassGain, bedFilter, bedGain, bedDuck, rainGain;
 let mood = { emotion: "neutral", intensity: 0, arousal: 0.3, valence: 0 };
 let weather = { rain: 0, ash: 0 };
@@ -101,7 +101,7 @@ function lfo(freq, depth, target) {
 function build() {
   master = ctx.createGain();
   master.gain.value = 0;
-  const comp = ctx.createDynamicsCompressor();
+  comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -18;
   comp.ratio.value = 3;
   master.connect(comp).connect(ctx.destination);
@@ -253,6 +253,14 @@ export function volume(delta) {
   VOLUME = Math.max(0, Math.min(1, VOLUME + delta));
   if (ctx) master.gain.setTargetAtTime(VOLUME, ctx.currentTime, 0.2);
   return VOLUME;
+}
+
+// Für Aufnahmen: der fertige Mix als MediaStream
+export function stream() {
+  if (!ctx) return null;
+  const dest = ctx.createMediaStreamDestination();
+  comp.connect(dest);
+  return dest.stream;
 }
 
 export function running() {

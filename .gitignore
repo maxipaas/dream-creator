@@ -16,3 +16,4 @@ dist/
 # system
 .DS_Store
 *.log
+video/
