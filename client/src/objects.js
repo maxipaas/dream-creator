@@ -1,0 +1,641 @@
+// Ein Traumobjekt ist ein einziger Partikelschwarm, der seine Gestalt in Stufen findet:
+//   swarm – sofort: Partikel steigen vom Boden auf und sammeln sich als Schwarm in den Farben des Gefühls
+//   image – nach wenigen Sekunden: der Schwarm ordnet sich zur Silhouette des generierten Bildes, mit dessen Farben
+//   mesh  – danach: die Partikel legen sich auf die Oberfläche des 3D-Modells
+// Hin und wieder verdichtet sich die Partikelform kurz zum festen, texturierten Modell und zerfällt wieder.
+// Je nach Körperart bewegt sich die Form selbst: atmen, Flügelschlag, Schwimmwelle, Wiegen, Pulsieren.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshSurfaceSampler } from "three/addons/math/MeshSurfaceSampler.js";
+import { palette } from "./palette.js";
+
+const COUNT = 14000;
+const SIZES = { small: 0.9, medium: 1.6, large: 2.6, huge: 4.0 };
+// Körperart -> Verformung im Shader (0 keine, 1 atmen, 2 Flügel, 3 Schwimmwelle, 4 wiegen, 5 pulsieren)
+const DEFORM = { object: 0, quadruped: 1, humanoid: 1, bird: 2, aquatic: 3, plant: 4 };
+const gltf = new GLTFLoader();
+
+// Gemeinsamer GLSL-Baustein, damit Partikel und festes Modell sich exakt gleich bewegen
+const DEFORM_GLSL = /* glsl */ `
+uniform float uTime;
+uniform float uSeed;
+uniform int uDeform;
+uniform vec3 uHalf;
+uniform vec2 uAxis;
+
+vec3 deform(vec3 p) {
+  float t = uTime + uSeed;
+  vec3 h = max(uHalf, vec3(0.001));
+  float yn = clamp((p.y + h.y) / (2.0 * h.y), 0.0, 1.0);          // 0 unten, 1 oben
+  vec2 side = vec2(-uAxis.y, uAxis.x);
+  float lenA = dot(abs(uAxis), h.xz);
+  float lenS = dot(abs(side), h.xz);
+  float along = dot(p.xz, uAxis) / lenA;                            // -1 .. 1 entlang des Körpers
+  float across = dot(p.xz, side) / lenS;                            // -1 .. 1 quer dazu
+  if (uDeform == 1) {
+    // Atmen: Brustkorb weitet sich, der vordere obere Teil (Kopf) hebt und senkt sich langsam
+    float br = sin(t * 1.3) * 0.03 * (1.0 - abs(yn - 0.55) * 1.4);
+    p.xz *= 1.0 + br;
+    p.y += sin(t * 0.55) * 0.06 * h.y * smoothstep(0.55, 1.0, yn) * max(along, 0.0);
+  } else if (uDeform == 2) {
+    // Flügelschlag: je weiter außen, desto stärker
+    p.y += sin(t * 3.2) * 0.4 * h.y * across * across;
+  } else if (uDeform == 3) {
+    // Schwimmen: eine Welle läuft den Körper entlang, zum Schwanz hin stärker
+    p.xz += side * sin(along * 2.6 - t * 2.2) * 0.14 * lenS * (0.35 + 0.65 * abs(along));
+  } else if (uDeform == 4) {
+    // Wiegen im Wind: Biegung wächst nach oben
+    float b = yn * yn;
+    p.x += sin(t * 0.8) * 0.12 * h.y * b;
+    p.z += cos(t * 0.63) * 0.08 * h.y * b;
+  } else if (uDeform == 5) {
+    // Pulsieren wie eine Qualle
+    float pu = sin(t * 1.8);
+    p.xz *= 1.0 + pu * 0.13 * (1.0 - yn * 0.4);
+    p.y += pu * 0.05 * h.y;
+  }
+  return p;
+}
+`;
+
+const VERT = /* glsl */ `
+${DEFORM_GLSL}
+uniform float uAppear, uImage, uMesh, uCondense, uDie;
+uniform vec3 uColA, uColB;
+uniform float uTint, uTurb, uFreq, uSpeed, uSink, uFloorY;
+uniform float uSize, uScale, uOpacity, uFogDensity;
+uniform vec2 uDof;
+attribute vec3 aImage, aMesh, aColImg, aColMesh;
+attribute vec4 aRand;
+varying vec3 vColor;
+varying float vAlpha;
+
+float stagger(float u, float r) { return smoothstep(0.0, 1.0, clamp((u - r * 0.45) / 0.55, 0.0, 1.0)); }
+
+void main() {
+  float ph = aRand.w * 6.2832;
+  float tt = uTime * uSpeed;
+  vec3 wob = vec3(
+    sin(tt * 1.3 + ph + position.y * uFreq),
+    sin(tt * 1.1 + ph * 1.7 + position.x * uFreq),
+    cos(tt * 1.2 + ph * 0.7 + position.z * uFreq)
+  );
+
+  // Schwarm mit Gefühlsbewegung; sinkt bei Schwere ab, steigt bei Leichtigkeit
+  vec3 swarm = position + wob * uTurb * 4.0;
+  swarm.y -= uSink * (0.5 + 0.5 * sin(tt * 0.4 + ph)) * 0.6;
+
+  // Aufsteigen vom Boden
+  float ap = stagger(uAppear, aRand.x);
+  vec3 floorP = vec3(position.x * 3.0, uFloorY, position.z * 3.0);
+  vec3 p = mix(floorP, swarm, ap);
+
+  float mi = stagger(uImage, aRand.y);
+  p = mix(p, aImage + wob * uTurb * 0.5, mi);
+
+  float mm = stagger(uMesh, aRand.z);
+  vec3 onMesh = deform(aMesh) + wob * uTurb * 0.35 * (1.0 - uCondense);
+  p = mix(p, onMesh, mm);
+
+  // Vergehen: Partikel lösen sich und sinken zu Boden
+  p += vec3(wob.x * 0.8, -1.2 - aRand.y * 2.5, wob.z * 0.8) * uDie * (0.4 + aRand.x);
+
+  vec3 emo = mix(uColA, uColB, aRand.z);
+  vec3 real = mix(aColImg, aColMesh, mm);
+  float realW = max(mi, mm);
+  // Dunkle Objekte (braunes Pferd, schwarzes Klavier) würden als Lichtpunkte fast verschwinden: aufhellen
+  float lum = dot(real, vec3(0.299, 0.587, 0.114));
+  float dark = 1.0 - smoothstep(0.02, 0.3, lum);
+  real = real * (1.0 + 3.0 * dark) + emo * 0.12 * dark;
+  vColor = mix(emo, mix(real, real * 0.55 + emo * 0.55, uTint), realW);
+  // Dicht gepackte Partikel addieren sich; auf Bild und Modell gedämpft, damit helle Objekte nicht ausbrennen
+  vColor *= mix(0.9, 0.3, realW);
+
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  float dist = -mv.z;
+  float fog = exp(-uFogDensity * uFogDensity * dist * dist);
+  float twinkle = 0.7 + 0.3 * sin(uTime * (1.5 + aRand.y * 2.0) + ph * 3.0);
+  // Tiefenunschärfe: Partikel außerhalb der Schärfeebene werden größer und blasser, wie Bokeh
+  float coc = clamp(abs(dist - uDof.x) / uDof.x, 0.0, 1.5) * uDof.y;
+  float blur = 1.0 + coc * 3.0;
+  vAlpha = uOpacity * ap * (1.0 - uDie) * (1.0 - uCondense * 0.85) * twinkle * fog / pow(blur, 1.6);
+  gl_PointSize = uSize * (0.55 + aRand.y * 0.9) * blur * uScale / max(dist, 0.1);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const FRAG = /* glsl */ `
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  float d = length(gl_PointCoord - 0.5);
+  float a = smoothstep(0.5, 0.0, d);
+  a *= a;
+  gl_FragColor = vec4(vColor * a * vAlpha, 1.0);
+}
+`;
+
+// Bildschirmgröße -> Punktgröße in Pixeln (gilt für alle Objekte)
+export const pointScale = { value: 1 };
+// Tiefenschärfe für alle Partikel: (Abstand der Schärfeebene, Stärke)
+export const dof = { value: new THREE.Vector2(13, 0.55) };
+// Klang und andere Beobachter hängen sich hier ein: events.emit(name, objekt)
+export const events = { emit: () => {} };
+function updateScale() {
+  pointScale.value = (window.innerHeight * Math.min(window.devicePixelRatio, 2)) / (2 * Math.tan(THREE.MathUtils.degToRad(30)));
+}
+updateScale();
+window.addEventListener("resize", updateScale);
+
+// --- Abtasten von Bildern und Texturen ---
+
+function pixels(img, maxSide = 256) {
+  const s = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(img.width * s));
+  c.height = Math.max(1, Math.round(img.height * s));
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return { w: c.width, h: c.height, data: g.getImageData(0, 0, c.width, c.height).data };
+}
+
+const tmpColor = new THREE.Color();
+function srgbToLinear(r, g, b, out, i) {
+  tmpColor.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+  out[i] = tmpColor.r;
+  out[i + 1] = tmpColor.g;
+  out[i + 2] = tmpColor.b;
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+export class DreamObject {
+  // lookup(id) liefert ein anderes Traumobjekt, z. B. das, auf dem dieses steht
+  constructor(data, parent, camera, lookup = () => null, quiet = false) {
+    this.id = data.id;
+    this.size = SIZES[data.size] ?? 1.6;
+    this.motion = data.motion;
+    this.body = data.body || "object";
+    this.pal = palette(data.emotion);
+    this.intensity = data.intensity ?? 0.3;
+    this.home = new THREE.Vector3(...data.position);
+    this.camera = camera;
+    this.parent = parent;
+    this.lookup = lookup;
+    this.placement = data.placement || "air";
+    this.orbit = data.orbit ? { center: new THREE.Vector3(...data.orbit.center), radius: data.orbit.radius } : null;
+    this.standsOn = data.stands_on || null;
+    this.forward = new THREE.Vector2(0, 1); // Blickrichtung des Modells (x, z), wird am Modell bestimmt
+    this.meshTime = null;
+    this.yaw = 0;
+    this.seed = Math.random() * 100;
+    this.dying = false;
+    this.emotion = data.emotion;
+    this.soundUrl = null;
+    this.created = data.created ?? Date.now() / 1000;
+    this.voiced = false; // hat sich schon einmal mit seinem Geräusch gemeldet
+
+    // Zielwerte der Stufen, die pro Bild weich angesteuert werden
+    this.want = { appear: 1, image: 0, mesh: 0, condense: 0, die: 0 };
+    this.nextCondense = this.#span(this.pal.loose);
+    this.condenseUntil = 0;
+    this.meshReadyAt = 0;
+
+    this.group = new THREE.Group();
+    this.group.position.copy(this.home);
+    parent.add(this.group);
+
+    this.#buildParticles();
+    this.solid = null;
+    this.apply(data);
+    if (!quiet) events.emit("appear", this);
+  }
+
+  #buildParticles() {
+    const n = COUNT;
+    const swarm = new Float32Array(n * 3);
+    const rand = new Float32Array(n * 4);
+    const r = this.size * 0.5;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      // dichter in der Mitte, leicht gestreckt in die Höhe
+      v.randomDirection().multiplyScalar(r * Math.pow(Math.random(), 0.6));
+      v.y *= 1.15;
+      swarm.set([v.x, v.y, v.z], i * 3);
+      rand.set([Math.random(), Math.random(), Math.random(), Math.random()], i * 4);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(swarm, 3));
+    // Bis Bild und Modell da sind, zeigen deren Ziele auf den Schwarm selbst
+    geo.setAttribute("aImage", new THREE.BufferAttribute(swarm.slice(), 3));
+    geo.setAttribute("aMesh", new THREE.BufferAttribute(swarm.slice(), 3));
+    geo.setAttribute("aColImg", new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+    geo.setAttribute("aColMesh", new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+    geo.setAttribute("aRand", new THREE.BufferAttribute(rand, 4));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), this.size * 3);
+
+    const p = this.pal;
+    this.u = {
+      uTime: { value: 0 },
+      uSeed: { value: this.seed },
+      uDeform: { value: this.motion === "pulse" ? 5 : DEFORM[this.body] ?? 0 },
+      uHalf: { value: new THREE.Vector3(r, r, r) },
+      uAxis: { value: new THREE.Vector2(0, 1) },
+      uAppear: { value: 0 },
+      uImage: { value: 0 },
+      uMesh: { value: 0 },
+      uCondense: { value: 0 },
+      uDie: { value: 0 },
+      uColA: { value: p.a.clone() },
+      uColB: { value: p.b.clone() },
+      uTint: { value: 0.2 + 0.35 * this.intensity },
+      uTurb: { value: p.turb * this.size * (0.6 + this.intensity * 0.8) * 0.25 },
+      uFreq: { value: p.freq },
+      uSpeed: { value: p.speed },
+      uSink: { value: p.sink * this.size },
+      uFloorY: { value: -this.home.y },
+      uSize: { value: 0.022 * Math.sqrt(this.size) },
+      uScale: pointScale,
+      uOpacity: { value: 1.0 },
+      uFogDensity: { value: 0.04 },
+      uDof: dof,
+    };
+    this.points = new THREE.Points(
+      geo,
+      new THREE.ShaderMaterial({
+        uniforms: this.u,
+        vertexShader: VERT,
+        fragmentShader: FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.group.add(this.points);
+  }
+
+  apply(data) {
+    if (data.image_url && !this.imageUrl) {
+      this.imageUrl = data.image_url;
+      this.#takeImage(data.image_url).catch((e) => console.warn("Bild nicht lesbar", e));
+    }
+    if (data.sound_url && !this.soundUrl) this.soundUrl = data.sound_url;
+    if (data.mesh_url && !this.meshUrl) {
+      this.meshUrl = data.mesh_url;
+      this.#takeMesh(data.mesh_url);
+    }
+  }
+
+  // Silhouette: nur Pixel, die nicht zum weißen Hintergrund gehören
+  async #takeImage(url) {
+    const { w, h, data } = pixels(await loadImage(url), 192);
+    const fg = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const background = min > 225 && max - min < 30;
+        if (!background && data[i + 3] > 128) fg.push(i);
+      }
+    }
+    if (fg.length < 100) for (let i = 0; i < w * h; i++) fg.push(i * 4);
+
+    const geo = this.points.geometry;
+    const pos = geo.attributes.aImage.array;
+    const col = geo.attributes.aColImg.array;
+    const s = this.size;
+    for (let k = 0; k < COUNT; k++) {
+      const i = fg[(Math.random() * fg.length) | 0];
+      const px = (i / 4) % w, py = Math.floor(i / 4 / w);
+      pos[k * 3] = ((px + Math.random()) / w - 0.5) * s;
+      pos[k * 3 + 1] = (0.5 - (py + Math.random()) / h) * s;
+      pos[k * 3 + 2] = (Math.random() - 0.5) * s * 0.06;
+      srgbToLinear(data[i], data[i + 1], data[i + 2], col, k * 3);
+    }
+    geo.attributes.aImage.needsUpdate = true;
+    geo.attributes.aColImg.needsUpdate = true;
+    this.want.image = 1;
+  }
+
+  #takeMesh(url) {
+    gltf.load(url, ({ scene: model }) => {
+      // Auf Zielgröße bringen, mittig ausrichten und die Transformation fest in die Geometrie übernehmen,
+      // damit Partikel, Verformung und festes Modell im selben Koordinatensystem liegen
+      model.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(model);
+      const dims = box.getSize(new THREE.Vector3());
+      const scale = this.size / Math.max(dims.x, dims.y, dims.z, 0.001);
+      const fit = new THREE.Matrix4()
+        .makeScale(scale, scale, scale)
+        .multiply(new THREE.Matrix4().makeTranslation(box.getCenter(new THREE.Vector3()).negate()));
+      const meshes = [];
+      model.traverse((o) => o.isMesh && meshes.push(o));
+      const solid = new THREE.Group();
+      for (const m of meshes) {
+        m.geometry = m.geometry.clone();
+        m.geometry.applyMatrix4(new THREE.Matrix4().multiplyMatrices(fit, m.matrixWorld));
+        m.position.set(0, 0, 0);
+        m.rotation.set(0, 0, 0);
+        m.scale.set(1, 1, 1);
+        m.updateMatrix();
+        solid.add(m);
+      }
+
+      const half = dims.clone().multiplyScalar(scale / 2);
+      this.u.uHalf.value.copy(half);
+      this.u.uAxis.value.set(half.x >= half.z ? 1 : 0, half.x >= half.z ? 0 : 1);
+
+      this.#sampleSurface(meshes);
+      this.#findForward();
+      this.#prepareSolid(solid, meshes);
+      this.want.mesh = 1;
+      this.meshTime = this.u.uTime.value;
+      this.meshReadyAt = this.u.uTime.value + 6; // erst die Partikel auf der Oberfläche ankommen lassen
+    }, undefined, (e) => console.warn("Modell nicht ladbar", e));
+  }
+
+  #sampleSurface(meshes) {
+    const tris = meshes.map((m) => (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3);
+    const total = tris.reduce((a, b) => a + b, 0) || 1;
+    const geo = this.points.geometry;
+    const pos = geo.attributes.aMesh.array;
+    const col = geo.attributes.aColMesh.array;
+    const p = new THREE.Vector3(), nrm = new THREE.Vector3(), uv = new THREE.Vector2(), c = new THREE.Color();
+    let k = 0;
+    meshes.forEach((m, mi) => {
+      const share = mi === meshes.length - 1 ? COUNT - k : Math.round((COUNT * tris[mi]) / total);
+      const sampler = new MeshSurfaceSampler(m).build();
+      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+      const tex = mat?.map?.image ? pixels(mat.map.image, 512) : null;
+      const base = mat?.color ?? new THREE.Color(1, 1, 1);
+      for (let j = 0; j < share && k < COUNT; j++, k++) {
+        sampler.sample(p, nrm, c, uv);
+        pos.set([p.x, p.y, p.z], k * 3);
+        if (tex) {
+          // glTF-Texturen: uv (0,0) ist oben links
+          const x = Math.min(tex.w - 1, Math.max(0, Math.floor((uv.x % 1) * tex.w)));
+          const y = Math.min(tex.h - 1, Math.max(0, Math.floor((uv.y % 1) * tex.h)));
+          const i = (y * tex.w + x) * 4;
+          srgbToLinear(tex.data[i], tex.data[i + 1], tex.data[i + 2], col, k * 3);
+          col[k * 3] *= base.r;
+          col[k * 3 + 1] *= base.g;
+          col[k * 3 + 2] *= base.b;
+        } else {
+          col.set([base.r, base.g, base.b], k * 3);
+        }
+      }
+    });
+    geo.attributes.aMesh.needsUpdate = true;
+    geo.attributes.aColMesh.needsUpdate = true;
+  }
+
+  // Vorn ist das Ende der Längsachse, an dem der höchste Teil des Körpers sitzt (Kopf und Hals, Geweih).
+  // Bei Tieren meist richtig; bei Gegenständen spielt die Richtung keine Rolle.
+  #findForward() {
+    const pos = this.points.geometry.attributes.aMesh.array;
+    const axis = this.u.uAxis.value;
+    const halfY = this.u.uHalf.value.y;
+    let sum = 0, n = 0;
+    for (let i = 0; i < COUNT; i++) {
+      if (pos[i * 3 + 1] > halfY * 0.4) {
+        sum += pos[i * 3] * axis.x + pos[i * 3 + 2] * axis.y;
+        n++;
+      }
+    }
+    const sign = n && sum / n < 0 ? -1 : 1;
+    this.forward.set(axis.x * sign, axis.y * sign);
+  }
+
+  // Festes Modell für die Momente des Verdichtens: nutzt dieselbe Verformung wie die Partikel
+  #prepareSolid(solid, meshes) {
+    this.rim = {
+      uRim: { value: this.pal.b.clone().lerp(this.pal.a, 0.3) },
+      uRimStr: { value: 0.9 + this.intensity * 0.8 },
+      uFill: { value: 0.14 },
+    };
+    const shared = {
+      uTime: this.u.uTime, uSeed: this.u.uSeed, uDeform: this.u.uDeform, uHalf: this.u.uHalf, uAxis: this.u.uAxis,
+    };
+    for (const m of meshes) {
+      const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((orig) => {
+        const mat = orig.clone();
+        mat.transparent = true;
+        mat.opacity = 0;
+        mat.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, shared, this.rim);
+          shader.vertexShader = DEFORM_GLSL + shader.vertexShader.replace(
+            "#include <begin_vertex>",
+            "vec3 transformed = deform(vec3(position));",
+          );
+          // Randlicht in der Gefühlsfarbe und ein wenig Eigenleuchten der Textur:
+          // so bleiben auch dunkle Modelle in nächtlichen Szenen als Gestalt lesbar
+          if (shader.fragmentShader.includes("vViewPosition") && shader.fragmentShader.includes("#include <opaque_fragment>")) {
+            shader.fragmentShader = "uniform vec3 uRim;\nuniform float uRimStr, uFill;\n" + shader.fragmentShader.replace(
+              "#include <opaque_fragment>",
+              `{
+                float fr = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.5);
+                outgoingLight += uRim * fr * uRimStr + diffuseColor.rgb * uFill;
+              }
+              #include <opaque_fragment>`,
+            );
+          }
+        };
+        return mat;
+      });
+      m.material = Array.isArray(m.material) ? mats : mats[0];
+    }
+    solid.visible = false;
+    this.solid = solid;
+    this.solidMats = meshes.flatMap((m) => (Array.isArray(m.material) ? m.material : [m.material]));
+    this.group.add(solid);
+  }
+
+  // Zufällige Dauer aus [min, max] der Gefühlspalette
+  #span([min, max]) {
+    return min + Math.random() * (max - min);
+  }
+
+  // quiet: ohne Klang (z. B. beim Neuaufbau der Welt nach einem Verbindungsabbruch)
+  remove(quiet = false) {
+    if (!this.dying && !quiet) events.emit("forget", this);
+    this.dying = true;
+    this.want.die = 1;
+    this.want.condense = 0;
+  }
+
+  // Gibt false zurück, sobald das Objekt vollständig verschwunden ist
+  update(dt, t, fogDensity) {
+    const u = this.u;
+    const ease = (cur, want, speed) => cur + (want - cur) * (1 - Math.exp(-dt * speed));
+    u.uTime.value = t;
+    u.uFogDensity.value = fogDensity;
+
+    // Gelegentliches Verdichten zum festen Modell, sobald die Partikel auf der Oberfläche liegen
+    if (this.solid && !this.dying) {
+      if (this.want.condense === 0 && t > this.meshReadyAt + this.nextCondense) {
+        this.want.condense = 1;
+        this.condenseUntil = t + this.#span(this.pal.solid);
+        events.emit("condense", this);
+      } else if (this.want.condense === 1 && t > this.condenseUntil) {
+        this.want.condense = 0;
+        events.emit("dissolve", this);
+        this.meshReadyAt = t;
+        this.nextCondense = this.#span(this.pal.loose);
+      }
+    }
+
+    u.uAppear.value = ease(u.uAppear.value, this.want.appear, 0.45);
+    u.uImage.value = ease(u.uImage.value, this.want.image, 0.5);
+    u.uMesh.value = ease(u.uMesh.value, this.want.mesh, 0.35);
+    u.uCondense.value = ease(u.uCondense.value, this.want.condense, this.pal.snap);
+    u.uDie.value = ease(u.uDie.value, this.want.die, 0.35);
+
+    if (this.solid) {
+      const o = u.uCondense.value * (1 - u.uDie.value);
+      this.solid.visible = o > 0.01;
+      for (const m of this.solidMats) {
+        m.opacity = o;
+        m.depthWrite = o > 0.6;
+      }
+    }
+
+    this.#place(dt, t);
+
+    if (this.dying && u.uDie.value > 0.98) {
+      const g = this.group;
+      this.parent.remove(g);
+      g.traverse((o) => {
+        o.geometry?.dispose();
+        const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+        mats.forEach((m) => {
+          m.map?.dispose();
+          m.dispose();
+        });
+      });
+      return false;
+    }
+    return true;
+  }
+
+  // Weicher Schatten auf dem Boden: [x, z, Radius, Stärke]. Je höher das Objekt schwebt, desto größer und blasser.
+  shadow() {
+    const u = this.u, p = this.group.position, half = u.uHalf.value;
+    const lift = Math.max(0, p.y - half.y);
+    const body = 0.25 + 0.35 * u.uMesh.value + 0.4 * u.uCondense.value;
+    const s = body * u.uAppear.value * (1 - u.uDie.value) * Math.exp(-lift * 0.35);
+    return [p.x, p.z, Math.max(half.x, half.z) * 1.3 + lift * 0.15, s];
+  }
+
+  // Halbe Höhe des Objekts: vor dem Modell geschätzt, danach exakt
+  #halfY() {
+    return this.u.uHalf.value.y;
+  }
+
+  // Grundhöhe: auf dem Boden, auf einem anderen Objekt oder an der vom Server gewählten Höhe
+  #baseY(p) {
+    const under = this.standsOn && this.lookup(this.standsOn);
+    if (under && !under.dying) {
+      const up = under.group.position;
+      p.x = up.x;
+      p.z = up.z;
+      return up.y + under.#halfY() + this.#halfY();
+    }
+    return this.placement === "ground" ? this.#halfY() : this.home.y;
+  }
+
+  // Bahn durch den Raum zu einer Zeit; Bewegungen mit Richtung liefern auch eine Laufrichtung
+  #path(time, out) {
+    const h = this.home, s = this.seed;
+    const ground = this.placement === "ground";
+    if (this.orbit && ["walk", "swim", "fly", "float", "drift", "pulse", "spin"].includes(this.motion)) {
+      // um einen Bezugspunkt herum, mit einer Geschwindigkeit, die zur Bewegungsart passt
+      const speed = { walk: 0.7, swim: 0.9, fly: 1.4 }[this.motion] ?? 0.6;
+      const c = this.orbit.center, r = this.orbit.radius;
+      const a = (time * speed) / r + s;
+      out.set(c.x + Math.cos(a) * r, ground ? 0 : c.y + Math.sin(time * 0.5 + s) * 0.3, c.z + Math.sin(a) * r);
+      return true;
+    }
+    switch (this.motion) {
+      case "walk":
+        // schreitet in weiten Schleifen über den Boden, ca. ein halber Meter pro Sekunde
+        out.set(h.x + Math.sin(time * 0.17 + s) * 3.2, 0, h.z + Math.sin(time * 0.23 + s * 1.3) * 2.2);
+        return true;
+      case "swim":
+        out.set(h.x + Math.sin(time * 0.15 + s) * 3.0, h.y + Math.sin(time * 0.5 + s) * 0.4, h.z + Math.sin(time * 0.21 + s * 1.7) * 2.2);
+        return true;
+      case "fly": {
+        const a = time * 0.25 + s;
+        out.set(h.x + Math.cos(a) * 4.5, h.y + Math.sin(time * 0.4 + s) * 0.8, h.z + Math.sin(a) * 3.0);
+        return true;
+      }
+      case "float":
+        out.set(h.x, h.y + Math.sin(time * 0.6 + s) * 0.25, h.z);
+        return false;
+      case "drift":
+        out.set(h.x + Math.sin(time * 0.07 + s) * 2.0, h.y + Math.sin(time * 0.3 + s) * 0.3, h.z + Math.cos(time * 0.05 + s) * 2.0);
+        return false;
+      case "pulse":
+        out.set(h.x, h.y + Math.sin(time * 0.25 + s) * 0.6, h.z);
+        return false;
+      default:
+        out.copy(h);
+        return false;
+    }
+  }
+
+  // Bewegung durch den Raum. Vor dem 3D-Modell steht die Erscheinung an ihrem Platz und schaut zum Publikum;
+  // danach geht sie über einige Sekunden weich in ihre Bahn über, ohne Sprung und ohne plötzliches Drehen.
+  #place(dt, t) {
+    const g = this.group, p = g.position;
+    const target = (this._tgt ??= new THREE.Vector3());
+    const ahead = (this._ahead ??= new THREE.Vector3());
+    const ramp = this.meshTime === null ? 0 : Math.min(1, (this.u.uTime.value - this.meshTime) / 6);
+    let yawWant;
+
+    if (this.meshTime === null || this.motion === "fall") {
+      target.copy(this.home);
+      target.y = this.home.y + Math.sin(t * 0.5 + this.seed) * 0.15;
+      yawWant = Math.atan2(this.camera.position.x - p.x, this.camera.position.z - p.z);
+      if (this.meshTime !== null) {
+        // fallen: sinkt durch den Raum und taucht oben wieder auf
+        this.home.y -= dt * 0.25;
+        if (this.home.y < -1) this.home.y = 9;
+        target.y = this.home.y;
+      }
+    } else {
+      const directed = this.#path(t, target);
+      if (directed) {
+        this.#path(t + 0.25, ahead);
+        const vx = ahead.x - target.x, vz = ahead.z - target.z;
+        if (vx * vx + vz * vz > 1e-6) yawWant = Math.atan2(vx, vz) - Math.atan2(this.forward.x, this.forward.y);
+      }
+      if (this.motion === "spin") yawWant = this.yaw + dt * 0.5;
+    }
+
+    const groundish = this.placement === "ground" || this.standsOn;
+    if (groundish) {
+      target.y = this.#baseY(target);
+      if (this.motion === "walk") target.y += Math.abs(Math.sin(t * 2.4 + this.seed)) * 0.04 * this.#halfY();
+    }
+
+    const k = 1 - Math.exp(-dt * (0.6 + ramp * 3.5));
+    p.lerp(target, this.standsOn ? 1 : k);
+
+    if (yawWant !== undefined) {
+      let d = yawWant - this.yaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d)); // kürzester Weg
+      this.yaw += d * (1 - Math.exp(-dt * (0.5 + ramp * 1.5)));
+    }
+    g.rotation.y = this.yaw;
+    g.rotation.z = this.motion === "fly" && ramp > 0 ? Math.sin(t * 0.4 + this.seed) * 0.15 * ramp : 0;
+  }
+}

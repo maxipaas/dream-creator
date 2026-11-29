@@ -1,0 +1,18 @@
+# generated at runtime (images, 3D models, sounds, test output)
+out/
+cache/
+
+# environments and builds
+.venv/
+__pycache__/
+node_modules/
+dist/
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# system
+.DS_Store
+*.log

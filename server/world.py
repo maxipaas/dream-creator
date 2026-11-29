@@ -1,0 +1,292 @@
+"""Gemeinsamer Weltzustand: alle Objekte und die Szene, in die jede Äußerung einfließt."""
+import math
+import os
+import random
+import time
+import uuid
+
+MAX_OBJECTS = 30
+# Vergessen: jedes Objekt lebt 5–8 Minuten; wird es wieder erwähnt, lebt es länger
+LIFE = (float(os.environ.get("OBJECT_LIFE_MIN", "300")), float(os.environ.get("OBJECT_LIFE_MAX", "480")))
+# Nach so vielen Sekunden Stille beginnt die Welt, in den leeren Traumraum zurückzukehren,
+# nach RESET_AFTER ist sie wieder ganz leer (Himmel, Boden, Wetter)
+FADE_AFTER = float(os.environ.get("SILENCE_FADE", "120"))
+RESET_AFTER = float(os.environ.get("SILENCE_RESET", "300"))
+
+# Ausgangszustand: leerer, dunkler Traumraum
+DEFAULT_SCENE = {
+    "sky_prompt": None,
+    "sky_url": None,
+    "light_color": "#6a5acd",
+    "fog": 0.35,
+    "ground": "void",
+    "weather": "clear",
+}
+DEFAULT_MOOD = {"emotion": "neutral", "intensity": 0.0, "valence": 0.0, "arousal": 0.3}
+scene = dict(DEFAULT_SCENE)
+mood = dict(DEFAULT_MOOD)
+objects: dict[str, dict] = {}
+last_dream = time.time()
+
+
+def _mix_hex(a: str, b: str, t: float) -> str:
+    ca = [int(a[i : i + 2], 16) for i in (1, 3, 5)]
+    cb = [int(b[i : i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
+
+
+def _valid_hex(c) -> bool:
+    return isinstance(c, str) and len(c) == 7 and c.startswith("#") and all(ch in "0123456789abcdefABCDEF" for ch in c[1:])
+
+
+def apply_scene(new: dict, new_mood: dict) -> bool:
+    """Mischt neue Szenenangaben in die bestehende Szene, statt sie zu ersetzen. Gibt zurück, ob sich der Himmel ändern soll."""
+    if _valid_hex(new.get("light_color")):
+        scene["light_color"] = _mix_hex(scene["light_color"], new["light_color"], 0.7)
+    if isinstance(new.get("fog"), (int, float)):
+        scene["fog"] = round(scene["fog"] * 0.3 + max(0.0, min(1.0, new["fog"])) * 0.7, 3)
+    if new.get("ground"):
+        scene["ground"] = new["ground"]
+    if new.get("weather"):
+        scene["weather"] = new["weather"]
+
+    sky_changed = False
+    if new.get("sky_prompt"):
+        # Der neue Himmel verbindet den alten Ort mit dem neuen ("Wald" + "unter Wasser" = versunkener Wald)
+        old = scene["sky_prompt"]
+        scene["sky_prompt"] = f"{new['sky_prompt']}, blended with {old}" if old else new["sky_prompt"]
+        sky_changed = True
+
+    # Ein neues Gefühl übernimmt die Welt; Nachsätze ohne Gefühl lassen es langsam abklingen
+    emotion = new_mood.get("emotion", "neutral")
+    intensity = max(0.0, min(1.0, float(new_mood.get("intensity", 0))))
+    if emotion != "neutral":
+        same = emotion == mood["emotion"]
+        mood["emotion"] = emotion
+        mood["intensity"] = round(min(1.0, mood["intensity"] * 0.5 + intensity * 0.7) if same else intensity, 3)
+    else:
+        mood["intensity"] = round(mood["intensity"] * 0.7, 3)
+    mood["valence"] = round(mood["valence"] * 0.5 + new_mood.get("valence", 0) * 0.5, 3)
+    mood["arousal"] = round(mood["arousal"] * 0.5 + new_mood.get("arousal", 0) * 0.5, 3)
+    return sky_changed
+
+
+# --- Raum ---
+# Die Kamera kreist im Abstand 13 um die Weltmitte. "ich" ist die Kamera im Moment des Sprechens;
+# der Browser meldet ihre Position laufend. Bezüge zum Betrachter werden in deren Blickrichtung gerechnet.
+viewer = {"x": 0.0, "z": 13.0}
+# ungefähre halbe Höhe je Größe; der Browser korrigiert Bodenobjekte später auf die echte Modellhöhe
+HALF = {"small": 0.45, "medium": 0.8, "large": 1.3, "huge": 2.0}
+
+
+def set_viewer(x, z) -> None:
+    if isinstance(x, (int, float)) and isinstance(z, (int, float)) and math.hypot(x, z) > 1:
+        viewer["x"], viewer["z"] = float(x), float(z)
+
+
+def viewer_pose() -> dict:
+    """Kamerastandpunkt mit Blickrichtung (zur Mitte) und Rechts-Richtung, jeweils auf dem Boden."""
+    x, z = viewer["x"], viewer["z"]
+    d = math.hypot(x, z)
+    fx, fz = -x / d, -z / d
+    return {"x": x, "z": z, "fwd": (fx, fz), "right": (-fz, fx)}
+
+
+def _view_point(view: dict, ahead: float, side: float) -> tuple[float, float]:
+    """Punkt ahead Meter vor der Kamera und side Meter rechts davon."""
+    fx, fz = view["fwd"]
+    rx, rz = view["right"]
+    return view["x"] + fx * ahead + rx * side, view["z"] + fz * ahead + rz * side
+
+
+def _half(o: dict) -> float:
+    return HALF.get(o.get("size"), 0.8)
+
+
+def _roomiest(candidates: list[tuple[float, float]]) -> tuple[float, float]:
+    """Die Stelle, die am weitesten von allen vorhandenen Objekten entfernt ist."""
+    def room(c):
+        return min((math.dist(c, (o["position"][0], o["position"][2])) for o in objects.values()), default=99.0)
+    return max(candidates, key=room)
+
+
+def _free_spot(view: dict) -> tuple[float, float]:
+    """Freie Stelle im Blickfeld der Kamera beim Sprechen, damit man den eigenen Traum entstehen sieht."""
+    cands = []
+    for _ in range(16):
+        ahead = random.uniform(9.0, 21.0)
+        cands.append(_view_point(view, ahead, random.uniform(-1, 1) * ahead * 0.5))
+    return _roomiest(cands)
+
+
+def _find_anchor(name: str | None, placed: dict[str, dict]):
+    """Bezugspunkt: "viewer" für ich/mir/mich, sonst ein Objekt dieser Äußerung oder das jüngste gleichnamige der Welt."""
+    if not name:
+        return None
+    key = name.strip().lower()
+    if key in ("ich", "mir", "mich", "mein", "viewer"):
+        return "viewer"
+    if key in placed:
+        return placed[key]
+    same = [o for o in objects.values() if o["name"].lower() == key]
+    return max(same, key=lambda o: o["created"]) if same else None
+
+
+def _height(o: dict, placement: str) -> float:
+    if placement == "ground":
+        return _half(o)
+    if placement == "high":
+        return random.uniform(4.5, 6.5)
+    return random.uniform(1.6, 3.4)
+
+
+def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], dict | None, str | None]:
+    """Position, optional eine Kreisbahn um einen Mittelpunkt, und die ID des Objekts, auf dem es steht."""
+    placement = o.get("placement") or "air"
+    relation = o.get("relation")
+    anchor = _find_anchor(o.get("anchor"), placed) if relation else None
+    h = _half(o)
+    y = _height(o, placement)
+    orbit, stands_on = None, None
+
+    if anchor == "viewer":
+        V = lambda ahead, side: _view_point(view, ahead, side)  # noqa: E731
+        if relation == "around":
+            cx, cz = V(5.0, 0)
+            orbit = {"center": [round(cx, 2), max(y, 1.6), round(cz, 2)], "radius": 3.0}
+            x, z = V(5.0, 3.0)
+        elif relation == "in_front":
+            x, z = V(random.uniform(6.5, 8.0), random.uniform(-1.5, 1.5))
+        elif relation == "above":
+            x, z = V(7.5, random.uniform(-2, 2))
+            y = random.uniform(4.2, 5.0)  # über dem Betrachter, aber noch im Bild
+        elif relation == "under":
+            x, z = V(5.5, random.uniform(-2, 2))
+            y = h
+        elif relation == "behind":
+            x, z = V(21.0, random.uniform(-3, 3))  # hinter der Kamera wäre unsichtbar: ganz hinten im Blick
+        else:  # near: die Seite und Stelle, an der noch am meisten Platz ist
+            x, z = _roomiest([V(random.uniform(4.5, 7.0), sd * random.uniform(2.4, 4.5)) for sd in (-1, 1) for _ in range(4)])
+    elif anchor:
+        ax, ay, az = anchor["position"]
+        ah = _half(anchor)
+        gap = ah + h + 0.5
+        a = random.uniform(0, 2 * math.pi)
+        if relation == "around":
+            orbit = {"center": [ax, round(max(ay, y if placement != "ground" else h), 2), az], "radius": round(gap + 0.6, 2)}
+            x, z = ax + math.cos(a) * (gap + 0.6), az + math.sin(a) * (gap + 0.6)
+            if placement != "ground":
+                y = max(ay, 1.2)
+        elif relation == "on":
+            x, z, y = ax, az, ay + ah + h
+            stands_on = anchor["id"]
+        elif relation == "above":
+            x, z, y = ax, az, ay + ah + h + 1.4
+        elif relation == "under":
+            x, z, y = ax, az, max(h, ay - ah - h - 0.2)
+        elif relation == "in_front":
+            x, z = ax + random.uniform(-0.5, 0.5), az + gap
+        elif relation == "behind":
+            x, z = ax + random.uniform(-0.5, 0.5), az - gap
+        else:  # near
+            x, z = ax + math.cos(a) * gap, az + math.sin(a) * gap
+    else:
+        x, z = _free_spot(view)
+
+    return [round(x, 2), round(y, 2), round(z, 2)], orbit, stands_on
+
+
+def names() -> list[str]:
+    """Namen der Objekte in der Welt, für Bezüge in späteren Äußerungen."""
+    return sorted({o["name"] for o in objects.values()})
+
+
+def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] | None = None, view: dict | None = None) -> tuple[dict, list[str]]:
+    """Legt ein neues Objekt an, platziert nach seinem räumlichen Bezug. Gibt das Objekt und die IDs verdrängter alter Objekte zurück.
+    placed sammelt die Objekte derselben Äußerung, damit sie sich aufeinander beziehen können."""
+    placed = placed if placed is not None else {}
+    oid = uuid.uuid4().hex[:8]
+    position, orbit, stands_on = _place(obj, placed, view or viewer_pose())
+    # Ein erneut erwähntes Objekt ("die Krähe auf dem Klavier") wird nicht so bald vergessen
+    if obj.get("anchor"):
+        a = _find_anchor(obj["anchor"], placed)
+        if isinstance(a, dict):
+            a["expires"] = max(a["expires"], time.time() + LIFE[0])
+    entry = {
+        "id": oid,
+        "name": obj["name"],
+        "prompt": obj["prompt"],
+        "size": obj["size"],
+        "motion": obj["motion"],
+        "body": obj.get("body", "object"),
+        "placement": obj.get("placement") or "air",
+        "relation": obj.get("relation"),
+        "orbit": orbit,
+        "stands_on": stands_on,
+        # Das Gefühl der Äußerung färbt den Partikelschwarm, aus dem das Objekt entsteht
+        "emotion": (obj_mood or mood).get("emotion", "neutral"),
+        "intensity": (obj_mood or mood).get("intensity", 0.0),
+        "position": position,
+        "stage": "swarm",
+        "image_url": None,
+        "mesh_url": None,
+        "created": time.time(),
+        "expires": time.time() + random.uniform(*LIFE),
+        "sound": obj.get("sound"),
+        "sound_url": None,
+    }
+    objects[oid] = entry
+    placed[obj["name"].strip().lower()] = entry
+
+    removed = []
+    while len(objects) > MAX_OBJECTS:
+        oldest = min(objects.values(), key=lambda o: o["created"])
+        removed.append(oldest["id"])
+        del objects[oldest["id"]]
+    return entry, removed
+
+
+def update_object(oid: str, **fields) -> dict | None:
+    if oid in objects:
+        objects[oid].update(fields)
+        return objects[oid]
+    return None
+
+
+def snapshot() -> dict:
+    return {"type": "snapshot", "scene": scene, "mood": mood, "viewer": viewer, "objects": list(objects.values())}
+
+
+
+def forget() -> list[str]:
+    """Entfernt abgelaufene Objekte und gibt ihre IDs zurück."""
+    now = time.time()
+    gone = [oid for oid, o in objects.items() if o["expires"] < now]
+    for oid in gone:
+        del objects[oid]
+    return gone
+
+
+def mark_dream() -> None:
+    global last_dream
+    last_dream = time.time()
+
+
+def drift_home() -> bool:
+    """Bei längerer Stille gleitet die Szene schrittweise zum leeren Traumraum zurück. Gibt zurück, ob sich etwas änderte."""
+    silent = time.time() - last_dream
+    if silent < FADE_AFTER:
+        return False
+    before = (dict(scene), dict(mood))
+    scene["light_color"] = _mix_hex(scene["light_color"], DEFAULT_SCENE["light_color"], 0.15)
+    scene["fog"] = round(scene["fog"] + (DEFAULT_SCENE["fog"] - scene["fog"]) * 0.15, 3)
+    mood["intensity"] = round(mood["intensity"] * 0.85, 3)
+    mood["valence"] = round(mood["valence"] * 0.85, 3)
+    mood["arousal"] = round(mood["arousal"] + (DEFAULT_MOOD["arousal"] - mood["arousal"]) * 0.15, 3)
+    if mood["intensity"] < 0.05:
+        mood["emotion"] = "neutral"
+    if silent > (FADE_AFTER + RESET_AFTER) / 2:
+        scene["weather"] = "clear"
+    if silent > RESET_AFTER:
+        scene.update(sky_prompt=None, sky_url=None, ground="void")
+    return (scene, mood) != before

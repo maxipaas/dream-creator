@@ -1,0 +1,162 @@
+<h1 align="center">Dream Creator</h1>
+
+<p align="center">
+  An interactive installation: visitors speak their dreams into a microphone,<br>
+  and a shared 3D dream world slowly materializes what they describe.
+</p>
+
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-FastAPI-3776ab?logo=python&logoColor=white">
+  <img alt="three.js" src="https://img.shields.io/badge/three.js-WebGL-000000?logo=threedotjs&logoColor=white">
+  <img alt="Claude API" src="https://img.shields.io/badge/Claude%20API-structured%20output-d97757">
+  <img alt="fal.ai" src="https://img.shields.io/badge/fal.ai-FLUX%20%7C%20TRELLIS.2%20%7C%20SFX-7c5cff">
+  <img alt="Whisper" src="https://img.shields.io/badge/Whisper-local%20(MLX)-555555">
+  <img alt="Web Audio" src="https://img.shields.io/badge/Web%20Audio-generative%20sound-2f9e88">
+</p>
+
+<p align="center">
+  <img src="docs/night-sea.jpg" width="900" alt="A whale, a jellyfish and a fish floating above a sea of light particles at night">
+</p>
+
+## The idea
+
+Dreams are hard to share. You wake up with a few fragments, like a whale in the sky, a piano in the desert, or a feeling of fear, and they fade within minutes. **Dream Creator** turns those fragments into a space that people can walk around in together.
+
+Several visitors step up to a single microphone, one after another, and describe something from a dream. The system listens, understands what they said and lets it appear in a projected dream world. **Every dream lands in the same world.** One person's whale swims past another person's piano, and when someone says *"a crow sat on the piano"*, it lands on exactly that piano.
+
+The project was inspired by *ReVerie* (Ars Electronica 2024), which turned whispered dream objects into point clouds. Dream Creator uses current models to go further:
+
+- **Realistic, textured 3D objects** instead of abstract point clouds.
+- **The world itself reacts:** place, weather, light and ground follow what people describe.
+- **Feelings change everything:** colors, how particles move, how long objects stay solid, and the music.
+- **There is no text on screen.** The world speaks only through image, motion and sound.
+
+The interface and code comments are in German, because the installation was built for a German-speaking audience.
+
+## How a dream becomes an object
+
+Generating a 3D model takes about 20 seconds. Instead of hiding that wait, the installation turns it into the performance: every object finds its shape in stages.
+
+<p align="center">
+  <img src="docs/forming.jpg" width="440" alt="Particle swarms rising and forming shapes">
+  &nbsp;
+  <img src="docs/night-sea.jpg" width="440" alt="The same objects condensed into solid textured models">
+</p>
+
+1. **Swarm (instantly):** particles rise from the ground and gather in the colors of the dream's emotion.
+2. **Silhouette (≈3 s):** an AI-generated image arrives, and the swarm arranges itself into its outline and colors.
+3. **Surface (≈20 s):** the 3D model arrives, and the particles settle onto its surface, colored by its texture.
+4. **Condensing:** from time to time the particles condense into the solid, textured model and then dissolve again. Calm and wondering dreams stay solid for a long time. Fearful and confused ones only flicker into shape.
+
+<p align="center">
+  <img src="docs/owl-particles.jpg" width="440" alt="An owl made of particles in a storm">
+  &nbsp;
+  <img src="docs/owl-storm.jpg" width="440" alt="The owl condensed into a solid model, rain falling">
+</p>
+
+## Features
+
+- **Speech to world:** speech is transcribed locally. Claude splits each utterance into objects, scene changes and mood, using a strict schema.
+- **Spatial understanding:** *"a tree next to me"*, *"a fox running around the tree"*, *"an owl above me"* and *"a crow on the piano"* are placed accordingly. "Me" is the camera's position at the moment of speaking.
+- **Living objects:** each object moves according to its body type: animals breathe and walk, birds flap, fish swim with a body wave, plants sway, jellyfish pulse.
+- **Environment:** a generated 360° sky panorama, a particle ground (water, grass, sand, snow, stone), fog and light. New places blend with the old ones instead of replacing them.
+- **Weather as particles:** rain, thunderstorms with lightning, snow, fireflies, ash and embers.
+- **Emotions:** nine emotional palettes (fear, joy, sadness, calm, wonder, anger, longing, confusion, neutral) drive particle colors, turbulence, light and music.
+- **Generative soundscape:** an evolving drone with a slow chord progression per emotion, a choir layer, cinematic swells, spatial sounds when objects appear, condense or fade, and an optional AI sound effect per object (whale song, a horse snorting).
+- **Cinematic look:** bloom, particle depth of field, film grain, vignette, a subtle chromatic edge and rim light in the emotion's color.
+- **Forgetting:** objects dissolve into dust after 5 to 8 minutes. After a long silence the world drifts back to an empty dream space.
+- **Content filter:** offensive or harmful descriptions are turned into something harmless and dreamlike, because the installation runs in public.
+
+<p align="center">
+  <img src="docs/desert-forming.jpg" width="440" alt="A horse and a piano forming out of particles in a desert at dusk">
+  &nbsp;
+  <img src="docs/desert-solid.jpg" width="440" alt="The piano condensed into a solid model in the desert">
+</p>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Mic[Microphone] --> VAD[Voice activity<br>detection]
+    VAD --> STT[Whisper<br>local, MLX]
+    STT --> Parser[Claude API<br>objects · scene · mood]
+    Parser --> World[World state<br>placement · memory]
+    World --> Img[FLUX<br>image]
+    Img --> Mesh[TRELLIS.2<br>3D model]
+    World --> SFX[Sound effect]
+    World --> Sky[FLUX<br>360° sky]
+    World -- WebSocket --> Client[three.js client<br>particles · weather · audio]
+    Img -.-> Client
+    Mesh -.-> Client
+    SFX -.-> Client
+    Sky -.-> Client
+```
+
+- **Server (Python, FastAPI):** records and transcribes speech, calls the parser, keeps the shared world state, places objects in space, runs the generation queue and caches every result on disk.
+- **Client (three.js, Vite):** renders the world in a browser in fullscreen on a projector. All particle motion runs on the GPU in custom GLSL shaders. Solid models reuse the same deformation code, so particles and meshes move identically.
+- **Audio (Web Audio API):** all music and sound effects are synthesized in the browser. The camera is the listener, so objects sound from where they are.
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Speech recognition | `mlx-whisper` (Whisper large-v3 turbo, runs locally on Apple Silicon), energy-based voice activity detection |
+| Language understanding | Claude API with structured output (Pydantic schema) |
+| Image generation | FLUX schnell via fal.ai |
+| 3D generation | TRELLIS.2 via fal.ai (image to textured GLB) |
+| Sound effects | ElevenLabs Sound Effects via fal.ai |
+| Backend | Python 3.12, FastAPI, WebSockets, asyncio, `uv` |
+| Frontend | three.js, custom GLSL shaders, `EffectComposer` post-processing, Vite |
+| Audio | Web Audio API (synthesis, convolution reverb, HRTF spatial audio) |
+
+## Project structure
+
+```
+server/
+  app.py            FastAPI app, WebSocket, pipeline orchestration, forgetting
+  audio.py          microphone, speech detection, local transcription
+  dream_parser.py   Claude prompt and schema (objects, scene, mood, content filter)
+  world.py          shared world state, spatial placement, mood blending
+  generator.py      fal.ai calls (image, 3D model, sky, sound) with disk cache
+  tests/            parser, speech and 3D model comparison scripts
+client/
+  src/main.js       connection to the server, sound scheduling
+  src/scene.js      sky, ground, fog, light, camera, post-processing
+  src/objects.js    particle objects, stages, motion, solid models
+  src/weather.js    rain, snow, fireflies, ash, lightning
+  src/audio.js      generative soundscape and spatial sound effects
+  src/palette.js    emotion palettes
+```
+
+## Running it locally
+
+Requirements: a Mac with Apple Silicon (for local Whisper), [uv](https://docs.astral.sh/uv/), Node.js, and API keys for [Anthropic](https://console.anthropic.com/) and [fal.ai](https://fal.ai/).
+
+```bash
+# Server
+cd server
+cp .env.example .env          # add your API keys
+uv sync
+uv run uvicorn app:app --port 8000
+
+# with microphone input
+MIC=1 uv run uvicorn app:app --port 8000
+```
+
+```bash
+# Client (in a second terminal)
+cd client
+npm install
+npm run dev                   # http://localhost:5181
+```
+
+Open the client in a browser and click once to enable sound. Add `?debug` to the URL, or press **T**, to type dreams instead of speaking them.
+
+Without API keys the app still runs. A simple keyword parser takes over, and objects stay particle swarms.
+
+**Costs:** one object costs about $0.25 to $0.35 on fal.ai (mostly the 3D model), plus about 1 cent for parsing and 1 cent for the sound effect. All results are cached, so repeated dreams are free.
+
+## Credits
+
+- Inspired by *ReVerie* by Pinyao Liu and Keon Ju Lee (Ars Electronica 2024).
+- 3D models: TRELLIS.2 by Microsoft. Images: FLUX by Black Forest Labs. Sound effects: ElevenLabs. All are accessed through fal.ai.

@@ -1,0 +1,16 @@
+[project]
+name = "traumserver"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.9.0",
+    "fal-client>=1.0.3",
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "mlx-whisper>=0.4.3",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.3",
+    "python-dotenv>=1.2.4",
+    "sounddevice>=0.5.6",
+    "uvicorn[standard]>=0.54.0",
+]

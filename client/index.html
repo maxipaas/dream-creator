@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Elektrische Träume</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+      body.debug { cursor: auto; }
+      canvas { display: block; }
+
+      /* Das zuletzt Gehörte – nur im Testmodus, in der Installation bleibt die Welt ohne Schrift */
+      #heard { display: none; }
+      body.debug #heard { display: block; }
+      #heard {
+        position: fixed; left: 50%; bottom: 9vh; transform: translateX(-50%);
+        width: min(80vw, 900px); text-align: center;
+        font: 300 clamp(16px, 2.2vw, 30px)/1.4 Georgia, "Times New Roman", serif;
+        font-style: italic; letter-spacing: 0.02em;
+        color: rgba(235, 230, 255, 0.85); text-shadow: 0 0 18px rgba(160, 140, 255, 0.6);
+        opacity: 0; transition: opacity 1.5s ease; pointer-events: none;
+      }
+      #heard.show { opacity: 1; }
+
+      /* Leuchtpunkt: das System hört gerade zu */
+      #ear {
+        position: fixed; left: 50%; bottom: 4vh; width: 12px; height: 12px; margin-left: -6px;
+        border-radius: 50%; background: rgba(200, 190, 255, 0.25);
+        transition: background 0.3s, box-shadow 0.3s, transform 0.3s; pointer-events: none;
+      }
+      /* Hinweis, solange der Ton noch nicht freigegeben ist; verschwindet nach dem ersten Klick */
+      #sound {
+        position: fixed; right: 3vw; bottom: 4vh; font: 300 13px/1 Georgia, serif; font-style: italic;
+        color: rgba(220, 210, 255, 0.45); letter-spacing: 0.08em; transition: opacity 2s; pointer-events: none;
+      }
+      #sound.on { opacity: 0; }
+      #ear.on { background: #fff; box-shadow: 0 0 24px 8px rgba(190, 170, 255, 0.8); transform: scale(1.4); }
+
+      /* Nur im Testmodus (?debug oder Taste T): Träume eintippen statt sprechen */
+      #debug {
+        position: fixed; left: 16px; right: 16px; top: 16px; display: none; gap: 8px;
+        font: 14px system-ui, sans-serif;
+      }
+      body.debug #debug { display: flex; }
+      #debug input {
+        flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #554d80;
+        background: rgba(20, 16, 40, 0.85); color: #eee; font: inherit;
+      }
+      #debug span { color: #9d95c8; align-self: center; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <div id="debug">
+      <input id="dreamInput" placeholder="Traum eintippen und Enter drücken …" autocomplete="off" />
+      <span id="status">verbinde …</span>
+    </div>
+    <div id="heard"></div>
+    <div id="ear"></div>
+    <div id="sound">klicken für Ton</div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
