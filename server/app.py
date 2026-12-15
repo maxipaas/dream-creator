@@ -69,6 +69,8 @@ async def handle_utterance(text: str) -> None:
             await broadcast({"type": "remove", "id": oid})
         await broadcast({"type": "object", "object": entry})
         if generator.enabled():
+            if dream.get("unchecked"):
+                continue  # Ersatz-Parser ohne Inhaltsfilter: nur Schwarm, keine Bilder oder Modelle
             asyncio.create_task(materialize(entry["id"], entry["prompt"], entry.get("look")))
             if entry.get("sound") and generator.SOUND:
                 asyncio.create_task(make_sound(entry["id"], entry["sound"], entry.get("look")))

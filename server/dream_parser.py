@@ -218,7 +218,8 @@ def fallback_parse(text: str) -> dict:
         if key in lower:
             mood = {"emotion": emotion, "intensity": 0.6, "valence": valence, "arousal": arousal}
             break
-    return {"objects": objects, "scene": scene, "mood": mood, "filtered": False}
+    # Ohne Claude gibt es keinen Inhaltsfilter: die Objekte bleiben Partikelschwärme, es wird nichts erzeugt
+    return {"objects": objects, "scene": scene, "mood": mood, "filtered": False, "unchecked": True}
 
 
 if __name__ == "__main__":

@@ -11,8 +11,16 @@ import { palette } from "./palette.js";
 
 const COUNT = 14000;
 const SIZES = { small: 0.9, medium: 1.6, large: 2.6, huge: 4.0 };
-// Körperart -> Verformung im Shader (0 keine, 1 atmen, 2 Flügel, 3 Schwimmwelle, 4 wiegen, 5 pulsieren)
-const DEFORM = { object: 0, quadruped: 1, humanoid: 1, bird: 2, aquatic: 3, plant: 4 };
+// Körperart -> Verformung im Shader (0 keine, 1 Vierbeiner, 2 Vogel, 3 Schwimmer, 4 Pflanze, 5 pulsieren, 6 Mensch)
+const DEFORM = { object: 0, quadruped: 1, humanoid: 6, bird: 2, aquatic: 3, plant: 4 };
+// Meeressäuger schlagen mit der Schwanzflosse auf und ab, Fische seitlich
+const FLUKE = /whale|dolphin|orca|porpoise|seal|otter|manatee|narwhal|beluga|walrus/;
+// Was geht, bekommt Beine, auch ein Klavier, ein Baum oder ein Fisch: das unterste Stück pendelt im Schritt
+function deformFor(body, motion) {
+  if (motion === "pulse") return 5;
+  if (motion === "walk" && body !== "humanoid") return 1;
+  return DEFORM[body] ?? 0;
+}
 const gltf = new GLTFLoader();
 // Freies Wandern nach dem Entstehen: Tempo in m/s (für mittelgroße Objekte), Wendigkeit, und ob sich der Körper
 // in Bewegungsrichtung dreht. Alles andere (schweben, pulsieren, stehen …) bleibt an seinem Platz.
@@ -24,34 +32,78 @@ const WANDER = {
 };
 const ROAM = 8.5; // Radius um die Weltmitte, in dem gewandert wird; die Kamera kreist im Abstand 13
 
-// Gemeinsamer GLSL-Baustein, damit Partikel und festes Modell sich exakt gleich bewegen
+// Gemeinsamer GLSL-Baustein, damit Partikel und festes Modell sich exakt gleich bewegen.
+// Ohne Skelett: die Verformung richtet sich nach Lage im Körper (vorn/hinten, oben/unten, links/rechts)
+// und nach der echten Bewegung (Tempo, Kurve, Schrittphase), die der Browser pro Bild mitgibt.
 const DEFORM_GLSL = /* glsl */ `
 uniform float uTime;
 uniform float uSeed;
 uniform int uDeform;
 uniform vec3 uHalf;
-uniform vec2 uAxis;
+uniform vec2 uFwd;      // Kopfrichtung im Modell (x, z)
+uniform float uMove;    // 0 steht still .. 1 volles Tempo
+uniform float uTurn;    // Kurve: -1 .. 1 (positiv: Drehung zu wachsendem Winkel)
+uniform float uGait;    // Schritt-/Schlagphase, läuft mit dem zurückgelegten Weg
+uniform float uFlap;    // Flügelstellung -1 (unten) .. 1 (oben)
+uniform float uFluke;   // 1: Schwanzflosse auf und ab, 0: seitlich
+uniform float uTremble; // Zittern bei Angst
 
 vec3 deform(vec3 p) {
   float t = uTime + uSeed;
   vec3 h = max(uHalf, vec3(0.001));
   float yn = clamp((p.y + h.y) / (2.0 * h.y), 0.0, 1.0);          // 0 unten, 1 oben
-  vec2 side = vec2(-uAxis.y, uAxis.x);
-  float lenA = dot(abs(uAxis), h.xz);
-  float lenS = dot(abs(side), h.xz);
-  float along = dot(p.xz, uAxis) / lenA;                            // -1 .. 1 entlang des Körpers
-  float across = dot(p.xz, side) / lenS;                            // -1 .. 1 quer dazu
-  if (uDeform == 1) {
-    // Atmen: Brustkorb weitet sich, der vordere obere Teil (Kopf) hebt und senkt sich langsam
-    float br = sin(t * 1.3) * 0.03 * (1.0 - abs(yn - 0.55) * 1.4);
+  vec2 fwd = normalize(uFwd);
+  vec2 side = vec2(-fwd.y, fwd.x);
+  float lenA = max(dot(abs(fwd), h.xz), 0.001);
+  float lenS = max(dot(abs(side), h.xz), 0.001);
+  float along = clamp(dot(p.xz, fwd) / lenA, -1.0, 1.0);           // +1 Kopf, -1 Schwanz
+  float across = clamp(dot(p.xz, side) / lenS, -1.0, 1.0);         // quer dazu
+  float mv = clamp(uMove, 0.0, 1.0);
+  bool animal = uDeform == 1 || uDeform == 2 || uDeform == 3 || uDeform == 6;
+
+  if (animal) {
+    // Atmen: Brustkorb weitet sich, in Ruhe deutlicher als in Bewegung
+    float br = sin(t * 1.3) * 0.025 * (1.0 - 0.6 * mv) * (1.0 - abs(yn - 0.55) * 1.4);
     p.xz *= 1.0 + br;
-    p.y += sin(t * 0.55) * 0.06 * h.y * smoothstep(0.55, 1.0, yn) * max(along, 0.0);
+    // In Kurven biegt sich der Körper: Kopf und Schwanz zur Kurveninnenseite
+    p.xz -= side * uTurn * 0.10 * lenA * along * along * mv;
+  }
+
+  if (uDeform == 1 || uDeform == 6) {
+    // Gehen: der untere Körperteil (Beine) pendelt, Rumpf wippt, Kopf nickt im Takt
+    float leg = 1.0 - smoothstep(0.12, 0.42, yn);
+    float left = smoothstep(-0.25, 0.25, across);
+    float ph;
+    if (uDeform == 1) {
+      // Vierbeiner im Kreuzgang: vorn links mit hinten rechts
+      float front = smoothstep(-0.2, 0.2, along);
+      ph = uGait + 3.1416 * (front + left - 2.0 * front * left);
+    } else {
+      ph = uGait + 3.1416 * left;
+      // Arme schwingen gegengleich zu den Beinen
+      float arm = smoothstep(0.45, 0.8, abs(across)) * smoothstep(0.4, 0.55, yn) * (1.0 - smoothstep(0.7, 0.85, yn));
+      p.xz -= fwd * sin(ph) * 0.10 * lenA * arm * mv;
+    }
+    p.xz += fwd * sin(ph) * 0.13 * lenA * leg * mv;
+    p.y += max(0.0, cos(ph)) * 0.05 * h.y * leg * mv;
+    p.y += sin(uGait * 2.0) * 0.015 * h.y * mv * (1.0 - leg);
+    float head = smoothstep(0.35, 0.9, along) * smoothstep(0.55, 0.9, yn);
+    p.y += sin(uGait * 2.0 + 0.6) * 0.04 * h.y * head * mv;
+    // im Stehen hebt und senkt sich der Kopf ab und zu
+    p.y += sin(t * 0.55) * 0.05 * h.y * head * (1.0 - mv);
   } else if (uDeform == 2) {
-    // Flügelschlag: je weiter außen, desto stärker
-    p.y += sin(t * 3.2) * 0.4 * h.y * across * across;
+    // Flügel: Gelenk ein Stück neben der Körpermitte, außen schlägt es am stärksten; der Körper bleibt ruhig
+    float wing = max(abs(across) - 0.22, 0.0) / 0.78;
+    p.y += uFlap * 0.55 * lenS * wing * wing;
+    p.xz -= side * sign(across) * abs(uFlap) * 0.08 * lenS * wing;  // Flügel werden beim Schlag etwas kürzer
+    p.y += -uFlap * 0.03 * h.y * (1.0 - wing);                          // Körper hebt sich gegen den Schlag
   } else if (uDeform == 3) {
-    // Schwimmen: eine Welle läuft den Körper entlang, zum Schwanz hin stärker
-    p.xz += side * sin(along * 2.6 - t * 2.2) * 0.14 * lenS * (0.35 + 0.65 * abs(along));
+    // Schwimmen: eine Welle läuft vom Kopf zum Schwanz, nur hinten kräftig; Kopf bleibt ruhig
+    float tail = 1.0 - smoothstep(-1.0, 0.3, along);
+    tail = 0.08 + 0.92 * tail * tail;
+    float wave = sin(along * 2.6 + uGait) * (0.35 + 0.65 * mv);
+    if (uFluke > 0.5) p.y += wave * 0.12 * lenA * tail;
+    else p.xz += side * wave * 0.10 * lenA * tail;
   } else if (uDeform == 4) {
     // Wiegen im Wind: Biegung wächst nach oben
     float b = yn * yn;
@@ -63,6 +115,9 @@ vec3 deform(vec3 p) {
     p.xz *= 1.0 + pu * 0.13 * (1.0 - yn * 0.4);
     p.y += pu * 0.05 * h.y;
   }
+
+  // Angst: feines Zittern
+  p += vec3(sin(t * 41.0 + p.y * 9.0), sin(t * 37.0 + p.x * 7.0), sin(t * 43.0 + p.z * 8.0)) * uTremble * 0.006 * h.y;
   return p;
 }
 `;
@@ -196,6 +251,7 @@ export class DreamObject {
     this.size = SIZES[data.size] ?? 1.6;
     this.motion = data.motion;
     this.body = data.body || "object";
+    this.kind = (data.look || data.prompt || "").toLowerCase();
     this.pal = palette(data.emotion);
     this.intensity = data.intensity ?? 0.3;
     this.home = new THREE.Vector3(...data.position);
@@ -270,9 +326,17 @@ export class DreamObject {
     this.u = {
       uTime: { value: 0 },
       uSeed: { value: this.seed },
-      uDeform: { value: this.motion === "pulse" ? 5 : DEFORM[this.body] ?? 0 },
+      uDeform: { value: deformFor(this.body, this.motion) },
       uHalf: { value: new THREE.Vector3(r, r, r) },
       uAxis: { value: new THREE.Vector2(0, 1) },
+      uFwd: { value: new THREE.Vector2(0, 1) },
+      uMove: { value: 0 },
+      uTurn: { value: 0 },
+      uGait: { value: 0 },
+      uFlap: { value: 0 },
+      uFluke: { value: FLUKE.test(this.kind) ? 1 : 0 },
+      // Angst zittert, Wut und Verwirrung ein wenig
+      uTremble: { value: ({ fear: 1, anger: 0.5, confusion: 0.4 }[this.emotion] ?? 0) * (0.4 + 0.6 * this.intensity) },
       uAppear: { value: 0 },
       uImage: { value: 0 },
       uMesh: { value: 0 },
@@ -428,21 +492,56 @@ export class DreamObject {
     geo.attributes.aColMesh.needsUpdate = true;
   }
 
-  // Vorn ist das Ende der Längsachse, an dem der höchste Teil des Körpers sitzt (Kopf und Hals, Geweih).
-  // Bei Tieren meist richtig; bei Gegenständen spielt die Richtung keine Rolle.
+  // Wo ist vorn? Ausgangspunkt ist die längere waagrechte Achse des Modells.
+  // - Vierbeiner: das Ende, an dem der höchste Teil sitzt (Kopf und Hals, Geweih).
+  // - Schwimmer: das dickere Ende (Kopf); Schwanzflossen sind in einer Richtung flach.
+  // - Menschen und Vögel mit ausgebreiteten Flügeln: die lange Achse sind Schultern bzw. Flügel,
+  //   vorn ist quer dazu, zur Bildseite hin (das Bildmodell zeigt die Vorderseite nach +z).
+  // Bei Gegenständen spielt die Richtung keine Rolle.
   #findForward() {
     const pos = this.points.geometry.attributes.aMesh.array;
     const axis = this.u.uAxis.value;
-    const halfY = this.u.uHalf.value.y;
+    const half = this.u.uHalf.value;
+    const lenA = Math.max(axis.x ? half.x : half.z, 1e-3);
+    const along = (i) => pos[i * 3] * axis.x + pos[i * 3 + 2] * axis.y;
+    const acrossOf = (i) => -pos[i * 3] * axis.y + pos[i * 3 + 2] * axis.x;
     let sum = 0, n = 0;
     for (let i = 0; i < COUNT; i++) {
-      if (pos[i * 3 + 1] > halfY * 0.4) {
-        sum += pos[i * 3] * axis.x + pos[i * 3 + 2] * axis.y;
+      if (pos[i * 3 + 1] > half.y * 0.4) {
+        sum += along(i);
         n++;
       }
     }
-    const sign = n && sum / n < 0 ? -1 : 1;
-    this.forward.set(axis.x * sign, axis.y * sign);
+    let sign = n && sum / n < 0 ? -1 : 1;
+    const symmetric = n > 0 && Math.abs(sum / n) / lenA < 0.12; // beide Enden gleich hoch: Flügel oder Arme
+    if (this.body === "humanoid" || (this.body === "bird" && symmetric)) {
+      // quer zur langen Achse, zur Vorderseite des Bildes (+z, sonst +x)
+      if (axis.x) this.forward.set(0, 1);
+      else this.forward.set(1, 0);
+    } else {
+      if (this.body === "aquatic") sign = this.#thickerEnd(along, acrossOf, lenA);
+      this.forward.set(axis.x * sign, axis.y * sign);
+    }
+    this.u.uFwd.value.copy(this.forward);
+  }
+
+  // Welches Ende der Längsachse ist dicker? Dicke = kleinere der beiden Streuungen (quer und senkrecht):
+  // ein Kopf ist in beide Richtungen dick, eine Schwanzflosse in einer Richtung flach.
+  #thickerEnd(along, acrossOf, lenA) {
+    const pos = this.points.geometry.attributes.aMesh.array;
+    const st = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]; // je Ende: n, Σquer, Σquer², Σy, Σy²
+    for (let i = 0; i < COUNT; i++) {
+      const a = along(i) / lenA;
+      if (Math.abs(a) < 0.55) continue;
+      const e = st[a > 0 ? 0 : 1], c = acrossOf(i), y = pos[i * 3 + 1];
+      e[0]++; e[1] += c; e[2] += c * c; e[3] += y; e[4] += y * y;
+    }
+    const thick = ([k, c, cc, y, yy]) => {
+      if (k < 20) return 0;
+      const sc = Math.sqrt(Math.max(0, cc / k - (c / k) ** 2)), sy = Math.sqrt(Math.max(0, yy / k - (y / k) ** 2));
+      return Math.min(sc, sy);
+    };
+    return thick(st[0]) >= thick(st[1]) ? 1 : -1;
   }
 
   // Festes Modell für die Momente des Verdichtens: nutzt dieselbe Verformung wie die Partikel
@@ -453,7 +552,9 @@ export class DreamObject {
       uFill: { value: 0.14 },
     };
     const shared = {
-      uTime: this.u.uTime, uSeed: this.u.uSeed, uDeform: this.u.uDeform, uHalf: this.u.uHalf, uAxis: this.u.uAxis,
+      uTime: this.u.uTime, uSeed: this.u.uSeed, uDeform: this.u.uDeform, uHalf: this.u.uHalf,
+      uFwd: this.u.uFwd, uMove: this.u.uMove, uTurn: this.u.uTurn, uGait: this.u.uGait,
+      uFlap: this.u.uFlap, uFluke: this.u.uFluke, uTremble: this.u.uTremble,
     };
     for (const m of meshes) {
       const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((orig) => {
@@ -662,7 +763,6 @@ export class DreamObject {
     const groundish = this.placement === "ground" || this.standsOn;
     if (groundish) {
       target.y = this.#baseY(target);
-      if (this.motion === "walk") target.y += Math.abs(Math.sin(t * 2.4 + this.seed)) * 0.04 * this.#halfY();
     }
 
     const k = 1 - Math.exp(-dt * (0.6 + ramp * 3.5));
@@ -677,6 +777,52 @@ export class DreamObject {
     if (this.motion !== "fly" || ramp === 0) g.rotation.z = 0;
     else if (this.roam) g.rotation.z = this.roam.bank * ramp; // in die Kurve legen
     else g.rotation.z = Math.sin(t * 0.4 + this.seed) * 0.15 * ramp;
+    this.#body(dt);
+  }
+
+  // Die echte Bewegung für den Shader: Tempo, Kurve, Schritt- und Flügelphase
+  #body(dt) {
+    if (dt <= 0) return;
+    const u = this.u, p = this.group.position;
+    const last = (this._lastPos ??= p.clone());
+    const v = Math.hypot(p.x - last.x, p.z - last.z) / dt;
+    last.copy(p);
+    const lastYaw = this._lastYaw ?? this.yaw;
+    const turnRate = (this.yaw - lastYaw) / dt;
+    this._lastYaw = this.yaw;
+
+    const ref = (WANDER[this.motion]?.speed ?? 0.5) * Math.min(1.25, Math.sqrt(this.size / 1.6));
+    const k = 1 - Math.exp(-dt * 2.5);
+    u.uMove.value += (Math.min(1, v / ref) - u.uMove.value) * k;
+    u.uTurn.value += (Math.max(-1, Math.min(1, turnRate / 0.5)) - u.uTurn.value) * k;
+
+    // Schritte/Schwanzschläge passen zum Weg: große Körper machen längere, langsamere Schritte.
+    // Schwimmer schlagen auch im Stehen leicht weiter.
+    const tempo = Math.min(1.3, Math.max(0.8, this.pal.speed));
+    const idle = this.body === "aquatic" ? 0.25 : 0;
+    const cycles = (v / (0.55 * this.size) + idle) * tempo;
+    u.uGait.value = (u.uGait.value + dt * 2 * Math.PI * cycles) % (2 * Math.PI * 1000);
+
+    // Flügel: zwei, drei Schläge, dann ein Stück gleiten (Flügel leicht oben); im Sitzen angelegt
+    if (this.body === "bird") {
+      const f = (this._flap ??= { ph: 0, glideUntil: 0, beats: 0, t: 0 });
+      f.t += dt;
+      const flying = this.motion === "fly" && this.meshTime !== null;
+      let want = 0;
+      if (flying) {
+        if (f.t < f.glideUntil) want = 0.25;
+        else {
+          const before = f.ph;
+          f.ph += dt * 2 * Math.PI * (2.4 / Math.sqrt(this.size)) * tempo;
+          if (Math.floor(f.ph / (2 * Math.PI)) > Math.floor(before / (2 * Math.PI)) && ++f.beats >= 2 + Math.floor(Math.random() * 2)) {
+            f.beats = 0;
+            f.glideUntil = f.t + 1.2 + Math.random() * 1.5;
+          }
+          want = Math.sin(f.ph);
+        }
+      }
+      u.uFlap.value += (want - u.uFlap.value) * (1 - Math.exp(-dt * 12));
+    }
   }
 
   // Frei im Raum unterwegs: alles, was läuft, schwimmt, fliegt oder treibt, solange es nicht kreist oder auf etwas steht
