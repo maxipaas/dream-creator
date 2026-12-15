@@ -35,7 +35,7 @@ The interface and code comments are in German, because the installation was buil
 
 ## How a dream becomes an object
 
-Generating a 3D model takes about 20 seconds. Instead of hiding that wait, the installation turns it into the performance: every object finds its shape in stages.
+Generating a 3D model takes about 20 seconds. Instead of hiding that wait, the installation turns it into the performance: every object finds its shape in stages. New objects appear close to the camera, in the middle of the view, and the camera slows down and turns toward them while they form.
 
 <p align="center">
   <img src="docs/forming.jpg" width="440" alt="Particle swarms rising and forming shapes">
@@ -44,9 +44,12 @@ Generating a 3D model takes about 20 seconds. Instead of hiding that wait, the i
 </p>
 
 1. **Swarm (instantly):** particles rise from the ground and gather in the colors of the dream's emotion.
-2. **Silhouette (≈3 s):** an AI-generated image arrives, and the swarm arranges itself into its outline and colors.
+2. **Silhouette (≈3 s):** an AI-generated image arrives, its subject is cut out locally, and the swarm arranges itself into its exact outline and colors.
 3. **Surface (≈20 s):** the 3D model arrives, and the particles settle onto its surface, colored by its texture.
 4. **Condensing:** from time to time the particles condense into the solid, textured model and then dissolve again. Calm and wondering dreams stay solid for a long time. Fearful and confused ones only flicker into shape.
+5. **Roaming:** once formed, animals and walking things leave their spot and wander calmly through the world, avoid each other and sometimes stop to look at the audience. Resting objects stay where they are.
+
+Something that was dreamed before does not need to be generated again: a whale that already exists skips the image and 3D generation and takes shape right away, with only a short pause between the stages.
 
 <p align="center">
   <img src="docs/owl-particles.jpg" width="440" alt="An owl made of particles in a storm">
@@ -58,14 +61,15 @@ Generating a 3D model takes about 20 seconds. Instead of hiding that wait, the i
 
 - **Speech to world:** speech is transcribed locally. Claude splits each utterance into objects, scene changes and mood, using a strict schema.
 - **Spatial understanding:** *"a tree next to me"*, *"a fox running around the tree"*, *"an owl above me"* and *"a crow on the piano"* are placed accordingly. "Me" is the camera's position at the moment of speaking.
-- **Living objects:** each object moves according to its body type: animals breathe and walk, birds flap, fish swim with a body wave, plants sway, jellyfish pulse.
+- **Living objects without a skeleton:** a vertex shader deforms each model according to its body type and its actual movement. Four-legged animals move their legs in a diagonal gait, birds beat their wings and glide, fish swim with a wave that grows toward the tail, whales beat their fluke up and down, plants sway and jellyfish pulse. Bodies bend into turns, stop moving when they stand still and tremble when the dream is fearful. Anything that walks gets legs, so a walking piano really walks.
 - **Environment:** a generated 360° sky panorama, a particle ground (water, grass, sand, snow, stone), fog and light. New places blend with the old ones instead of replacing them.
 - **Weather as particles:** rain, thunderstorms with lightning, snow, fireflies, ash and embers.
 - **Emotions:** nine emotional palettes (fear, joy, sadness, calm, wonder, anger, longing, confusion, neutral) drive particle colors, turbulence, light and music.
 - **Generative soundscape:** an evolving drone with a slow chord progression per emotion, a choir layer, cinematic swells, spatial sounds when objects appear, condense or fade, and an optional AI sound effect per object (whale song, a horse snorting).
 - **Cinematic look:** bloom, particle depth of field, film grain, vignette, a subtle chromatic edge and rim light in the emotion's color.
 - **Forgetting:** objects dissolve into dust after 5 to 8 minutes. After a long silence the world drifts back to an empty dream space.
-- **Content filter:** offensive or harmful descriptions are turned into something harmless and dreamlike, because the installation runs in public.
+- **Model library:** the parser gives every object a short look key (`owl`, `glass whale`). Models and sounds are stored by that key and reused, so the world gets faster with every visitor. Models made at a lower quality setting are regenerated once.
+- **Content filter:** offensive or harmful descriptions are turned into something harmless and dreamlike, because the installation runs in public. If Claude is unreachable, the fallback parser has no filter, so its objects stay particle swarms and nothing is generated.
 
 <p align="center">
   <img src="docs/desert-forming.jpg" width="440" alt="A horse and a piano forming out of particles in a desert at dusk">
@@ -81,12 +85,15 @@ flowchart LR
     VAD --> STT[Whisper<br>local, MLX]
     STT --> Parser[Claude API<br>objects · scene · mood]
     Parser --> World[World state<br>placement · memory]
-    World --> Img[FLUX<br>image]
-    Img --> Mesh[TRELLIS.2<br>3D model]
+    World --> Lib[Model library<br>by look]
+    Lib -- new --> Img[FLUX<br>image]
+    Img --> Cut[Cutout<br>Apple Vision]
+    Cut --> Mesh[TRELLIS.2<br>3D model]
+    Lib -- known --> Client
     World --> SFX[Sound effect]
     World --> Sky[FLUX<br>360° sky]
     World -- WebSocket --> Client[three.js client<br>particles · weather · audio]
-    Img -.-> Client
+    Cut -.-> Client
     Mesh -.-> Client
     SFX -.-> Client
     Sky -.-> Client
@@ -103,7 +110,8 @@ flowchart LR
 | Speech recognition | `mlx-whisper` (Whisper large-v3 turbo, runs locally on Apple Silicon), energy-based voice activity detection |
 | Language understanding | Claude API with structured output (Pydantic schema) |
 | Image generation | FLUX schnell via fal.ai |
-| 3D generation | TRELLIS.2 via fal.ai (image to textured GLB) |
+| Background removal | Apple Vision (`VNGenerateForegroundInstanceMaskRequest`), local and free |
+| 3D generation | TRELLIS.2 via fal.ai (image to textured GLB, resolution 1024) |
 | Sound effects | ElevenLabs Sound Effects via fal.ai |
 | Backend | Python 3.12, FastAPI, WebSockets, asyncio, `uv` |
 | Frontend | three.js, custom GLSL shaders, `EffectComposer` post-processing, Vite |
@@ -117,7 +125,9 @@ server/
   audio.py          microphone, speech detection, local transcription
   dream_parser.py   Claude prompt and schema (objects, scene, mood, content filter)
   world.py          shared world state, spatial placement, mood blending
-  generator.py      fal.ai calls (image, 3D model, sky, sound) with disk cache
+  generator.py      fal.ai calls (image, 3D model, sky, sound) with disk cache, cutout
+  library.py        reusable models and sounds by look key
+  tools/cutout.swift  background removal with Apple Vision (compiled on first use)
   tests/            parser, speech and 3D model comparison scripts
 client/
   src/main.js       connection to the server, sound scheduling
@@ -130,7 +140,7 @@ client/
 
 ## Running it locally
 
-Requirements: a Mac with Apple Silicon (for local Whisper), [uv](https://docs.astral.sh/uv/), Node.js, and API keys for [Anthropic](https://console.anthropic.com/) and [fal.ai](https://fal.ai/).
+Requirements: a Mac with Apple Silicon (for local Whisper), the Xcode command line tools (for the cutout tool), [uv](https://docs.astral.sh/uv/), Node.js, and API keys for [Anthropic](https://console.anthropic.com/) and [fal.ai](https://fal.ai/).
 
 ```bash
 # Server
@@ -150,11 +160,13 @@ npm install
 npm run dev                   # http://localhost:5181
 ```
 
-Open the client in a browser and click once to enable sound. Add `?debug` to the URL, or press **T**, to type dreams instead of speaking them.
+Open the client in a browser and click once to enable sound. Add `?debug` to the URL, or press **T**, to type dreams instead of speaking them. In debug mode, **R** resets the world on every connected screen.
 
 Without API keys the app still runs. A simple keyword parser takes over, and objects stay particle swarms.
 
-**Costs:** one object costs about $0.25 to $0.35 on fal.ai (mostly the 3D model), plus about 1 cent for parsing and 1 cent for the sound effect. All results are cached, so repeated dreams are free.
+**Demo mode:** with `DEMO_LIBRARY=1` in `server/.env`, only models that are already in the cache are used and nothing new is generated. Claude still parses each sentence (about 1 cent). Good for rehearsals and presentations.
+
+**Costs:** a new object costs about $0.30 on fal.ai (mostly the 3D model), plus about 1 cent for parsing and 1 cent for the sound effect. Objects from the library are free. Higher quality is a setting away: `MESH_TEXTURE=2048` gives sharper textures for about 10 seconds more per object.
 
 ## Credits
 
