@@ -37,7 +37,8 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-async def handle_utterance(text: str) -> None:
+async def handle_utterance(text: str, voice: dict | None = None) -> None:
+    """voice: wie es gesagt wurde (laut, geflüstert, schnell, lebhaft), nur bei Mikrofon-Eingabe; siehe voice.py."""
     text = text.strip()
     if not text:
         return
@@ -61,9 +62,11 @@ async def handle_utterance(text: str) -> None:
     if sky_changed and generator.enabled():
         asyncio.create_task(make_sky(world.scene["sky_prompt"]))
 
-    # Objekte ohne Bezug zuerst, damit "der Fisch schwimmt um das Klavier" das Klavier schon vorfindet
+    # Bezugsobjekte zuerst, damit "die Eule saß im Baum" den Baum schon vorfindet
     placed: dict[str, dict] = {}
-    for obj in sorted(dream["objects"], key=lambda o: o.get("relation") is not None):
+    for obj in world.placement_order(dream["objects"]):
+        if voice:
+            obj["voice"] = {k: voice[k] for k in ("loud", "whisper", "tempo", "lively")}
         entry, removed = world.add_object(obj, dream["mood"], placed, view)
         for oid in removed:
             await broadcast({"type": "remove", "id": oid})
@@ -191,9 +194,9 @@ def on_listening(active: bool) -> None:
         asyncio.run_coroutine_threadsafe(broadcast({"type": "listening", "active": active}), loop)
 
 
-def on_transcript(text: str) -> None:
+def on_transcript(text: str, voice: dict | None = None) -> None:
     if loop:
-        asyncio.run_coroutine_threadsafe(handle_utterance(text), loop)
+        asyncio.run_coroutine_threadsafe(handle_utterance(text, voice), loop)
 
 
 @asynccontextmanager
@@ -225,8 +228,8 @@ async def ws_endpoint(ws: WebSocket):
     try:
         while True:
             msg = await ws.receive_json()
-            if msg.get("type") == "dream":  # Texteingabe zum Testen ohne Mikrofon
-                asyncio.create_task(handle_utterance(msg.get("text", "")))
+            if msg.get("type") == "dream":  # Texteingabe zum Testen ohne Mikrofon (optional mit gespielter Stimme)
+                asyncio.create_task(handle_utterance(msg.get("text", ""), msg.get("voice")))
             elif msg.get("type") == "reset":  # Taste R im Testmodus
                 world.reset()
                 log("Welt zurückgesetzt")

@@ -118,14 +118,50 @@ def _roomiest(candidates: list[tuple[float, float]]) -> tuple[float, float]:
     return max(candidates, key=room)
 
 
-def _free_spot(view: dict) -> tuple[float, float]:
-    """Freie Stelle nah und mittig im Blickfeld der Kamera beim Sprechen, damit man den eigenen Traum entstehen sieht.
+def _beside(ax: float, az: float, r: float, o: dict, view: dict) -> tuple[float, float]:
+    """Stelle im Abstand r rund um einen Bezug: nicht zu nah an der Kamera, sonst dort, wo am meisten Platz ist."""
+    cands = [(ax + math.cos(a) * r, az + math.sin(a) * r) for a in (i * math.pi / 6 for i in range(12))]
+    min_cam = max(4.5, _clear(o) * 0.8)
+    cam = lambda c: math.hypot(c[0] - view["x"], c[1] - view["z"])  # noqa: E731
+    ok = [c for c in cands if cam(c) >= min_cam]
+    return _roomiest(ok) if ok else max(cands, key=cam)
+
+
+def _free_spot(view: dict, o: dict) -> tuple[float, float]:
+    """Freie Stelle gut sichtbar im Blickfeld der Kamera beim Sprechen, damit man den eigenen Traum entstehen sieht.
+    Kleines nah, Großes weiter weg, und nicht genau in der Mitte, damit es nicht den Rest der Welt verdeckt.
     Erst danach ziehen bewegte Objekte in den Raum hinaus (im Browser)."""
+    near = max(6.5, _clear(o))
     cands = []
     for _ in range(16):
-        ahead = random.uniform(6.5, 10.0)
-        cands.append(_view_point(view, ahead, random.uniform(-1, 1) * ahead * 0.28))
+        ahead = random.uniform(near, near + 3.5)
+        cands.append(_view_point(view, ahead, random.choice((-1, 1)) * random.uniform(0.1, 0.3) * ahead))
     return _roomiest(cands)
+
+
+def placement_order(objs: list[dict]) -> list[dict]:
+    """Objekte so ordnen, dass jedes nach dem Objekt kommt, auf das es sich bezieht (Eule im Baum: erst der Baum)."""
+    names = {o["name"].strip().lower(): o for o in objs}
+    done: list[dict] = []
+    seen: set[int] = set()
+
+    def visit(o: dict, depth: int = 0) -> None:
+        if id(o) in seen:
+            return
+        seen.add(id(o))
+        ref = (o.get("anchor") or "").strip().lower()
+        if o.get("relation") and ref in names and depth < len(objs):
+            visit(names[ref], depth + 1)
+        done.append(o)
+
+    for o in objs:
+        visit(o)
+    return done
+
+
+def _clear(o: dict) -> float:
+    """Abstand zur Kamera, ab dem das Objekt höchstens etwa ein Drittel der Bildhöhe füllt (Sichtfeld 60°)."""
+    return 2.6 * 2 * _half(o)
 
 
 def _find_anchor(name: str | None, placed: dict[str, dict]):
@@ -165,17 +201,21 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
             orbit = {"center": [round(cx, 2), max(y, 1.6), round(cz, 2)], "radius": 3.0}
             x, z = V(5.0, 3.0)
         elif relation == "in_front":
-            x, z = V(random.uniform(6.5, 8.0), random.uniform(-1.5, 1.5))
+            ahead = max(6.5, _clear(o))
+            x, z = V(random.uniform(ahead, ahead + 1.5), random.uniform(-1.5, 1.5))
         elif relation == "above":
-            x, z = V(7.5, random.uniform(-2, 2))
-            y = random.uniform(4.2, 5.0)  # über dem Betrachter, aber noch im Bild
+            x, z = V(max(7.5, _clear(o) * 0.9), random.uniform(-2, 2))
+            if placement != "ground":
+                y = random.uniform(4.2, 5.0)  # über dem Betrachter, aber noch im Bild
         elif relation == "under":
-            x, z = V(5.5, random.uniform(-2, 2))
+            x, z = V(max(5.5, _clear(o) * 0.8), random.uniform(-2, 2))
             y = h
         elif relation == "behind":
             x, z = V(14.0, random.uniform(-2, 2))  # hinter der Kamera wäre unsichtbar: hinten im Blick, jenseits der Mitte
-        else:  # near: die Seite und Stelle, an der noch am meisten Platz ist
-            x, z = _roomiest([V(random.uniform(4.5, 7.0), sd * random.uniform(2.4, 4.5)) for sd in (-1, 1) for _ in range(4)])
+        else:  # near: seitlich, an der Seite mit mehr Platz; Großes weiter weg, damit es nicht das Bild füllt
+            ahead = max(4.5, _clear(o) * 0.8)
+            x, z = _roomiest([V(random.uniform(ahead, ahead + 2.5), sd * random.uniform(2.4, 4.5) * ahead / 4.5)
+                              for sd in (-1, 1) for _ in range(4)])
     elif anchor:
         ax, ay, az = anchor["position"]
         ah = _half(anchor)
@@ -191,16 +231,25 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
             stands_on = anchor["id"]
         elif relation == "above":
             x, z, y = ax, az, ay + ah + h + 1.4
+        elif relation == "under" and ay - ah < 0.6:
+            # unter etwas, das am Boden steht (Baum, Tisch, Haus): daneben in seinem Schatten, nicht im Stamm
+            x, z = _beside(ax, az, gap * 0.8, o, view)
+            if placement != "ground":
+                y = max(h, min(y, ay))
         elif relation == "under":
             x, z, y = ax, az, max(h, ay - ah - h - 0.2)
-        elif relation == "in_front":
-            x, z = ax + random.uniform(-0.5, 0.5), az + gap
-        elif relation == "behind":
-            x, z = ax + random.uniform(-0.5, 0.5), az - gap
+        elif relation in ("in_front", "behind"):
+            # vor und hinter, so wie der Träumende es sieht: entlang der Blickrichtung von der Kamera zum Bezug
+            dx, dz = ax - view["x"], az - view["z"]
+            d = math.hypot(dx, dz) or 1.0
+            s = -1 if relation == "in_front" else 1
+            jitter = random.uniform(-0.5, 0.5)
+            x = ax + s * dx / d * gap - dz / d * jitter
+            z = az + s * dz / d * gap + dx / d * jitter
         else:  # near
-            x, z = ax + math.cos(a) * gap, az + math.sin(a) * gap
+            x, z = _beside(ax, az, gap, o, view)
     else:
-        x, z = _free_spot(view)
+        x, z = _free_spot(view, o)
 
     return [round(x, 2), round(y, 2), round(z, 2)], orbit, stands_on
 
@@ -231,6 +280,7 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
         "name": obj["name"],
         "prompt": obj["prompt"],
         "look": obj.get("look"),
+        "voice": obj.get("voice"),
         "size": obj["size"],
         "motion": obj["motion"],
         "body": obj.get("body", "object"),

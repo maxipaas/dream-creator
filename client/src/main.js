@@ -142,7 +142,7 @@ function handle(msg) {
 
 input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && input.value.trim() && ws?.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "dream", text: input.value.trim() }));
+    ws.send(JSON.stringify({ type: "dream", ...typedVoice(input.value.trim()) }));
     input.value = "";
   }
 });
@@ -189,3 +189,16 @@ window.__traum = { handle, objects, audio, world };
 
 connect();
 requestAnimationFrame(frame);
+
+// Testmodus ohne Mikrofon: "[laut]", "[leise]", "[flüstern]", "[schnell]", "[langsam]", "[lebhaft]", "[monoton]"
+// am Satzanfang spielen vor, wie es gesagt wurde (kombinierbar: "[laut][schnell] ...")
+function typedVoice(raw) {
+  const tags = { laut: { loud: 1 }, leise: { loud: -1 }, flüstern: { loud: -1, whisper: 1 }, schnell: { tempo: 1 },
+    langsam: { tempo: -1 }, lebhaft: { lively: 1 }, monoton: { lively: -1 } };
+  let text = raw, voice = null, m;
+  while ((m = text.match(/^\s*\[([a-zäöü]+)\]\s*/i)) && tags[m[1].toLowerCase()]) {
+    voice = { loud: 0, whisper: 0, tempo: 0, lively: 0, ...voice, ...tags[m[1].toLowerCase()] };
+    text = text.slice(m[0].length);
+  }
+  return voice ? { text, voice } : { text };
+}

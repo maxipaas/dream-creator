@@ -24,13 +24,16 @@ function deformFor(body, motion) {
 const gltf = new GLTFLoader();
 // Freies Wandern nach dem Entstehen: Tempo in m/s (für mittelgroße Objekte), Wendigkeit, und ob sich der Körper
 // in Bewegungsrichtung dreht. Alles andere (schweben, pulsieren, stehen …) bleibt an seinem Platz.
+// turn: wie schnell sich die Laufrichtung höchstens dreht (rad/s), wie bei einem echten Tier
 const WANDER = {
-  walk: { speed: 0.42, agility: 0.5, heading: true, pause: 0.45 },
-  swim: { speed: 0.5, agility: 0.45, heading: true, pause: 0.35 },
-  fly: { speed: 0.75, agility: 0.6, heading: true, pause: 0 },
+  walk: { speed: 0.42, agility: 0.5, heading: true, pause: 0.2, turn: 0.45 },
+  swim: { speed: 0.5, agility: 0.45, heading: true, pause: 0.12, turn: 0.4 },
+  fly: { speed: 0.75, agility: 0.6, heading: true, pause: 0, turn: 0.6 },
   drift: { speed: 0.14, agility: 0.3, heading: false, pause: 0 },
 };
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const ROAM = 8.5; // Radius um die Weltmitte, in dem gewandert wird; die Kamera kreist im Abstand 13
+const CAM_CLEAR = 4.5; // so viel Abstand halten Wandernde zur Kamera (plus ihre halbe Größe)
 
 // Gemeinsamer GLSL-Baustein, damit Partikel und festes Modell sich exakt gleich bewegen.
 // Ohne Skelett: die Verformung richtet sich nach Lage im Körper (vorn/hinten, oben/unten, links/rechts)
@@ -248,7 +251,13 @@ export class DreamObject {
   // lookup(id) liefert ein anderes Traumobjekt, z. B. das, auf dem dieses steht
   constructor(data, parent, camera, lookup = () => null, quiet = false) {
     this.id = data.id;
-    this.size = SIZES[data.size] ?? 1.6;
+    // Wie es gesagt wurde (nur bei Mikrofon-Eingabe): laut = größer und unruhiger, geflüstert = zart und
+    // durchscheinend, schnell gesprochen = schnellere Bewegung, lebhafte Sprachmelodie = bewegtere Partikel
+    const v = data.voice || {};
+    this.voice = { loud: v.loud ?? 0, whisper: v.whisper ?? 0, tempo: v.tempo ?? 0, lively: v.lively ?? 0 };
+    const vo = this.voice;
+    this.size = (SIZES[data.size] ?? 1.6) * Math.min(1.3, Math.max(0.7, 1 + 0.22 * vo.loud - 0.15 * vo.whisper));
+    this.pace = 1 + 0.3 * vo.tempo;
     this.motion = data.motion;
     this.body = data.body || "object";
     this.kind = (data.look || data.prompt || "").toLowerCase();
@@ -336,7 +345,7 @@ export class DreamObject {
       uFlap: { value: 0 },
       uFluke: { value: FLUKE.test(this.kind) ? 1 : 0 },
       // Angst zittert, Wut und Verwirrung ein wenig
-      uTremble: { value: ({ fear: 1, anger: 0.5, confusion: 0.4 }[this.emotion] ?? 0) * (0.4 + 0.6 * this.intensity) },
+      uTremble: { value: ({ fear: 1, anger: 0.5, confusion: 0.4 }[this.emotion] ?? 0) * (0.4 + 0.6 * this.intensity) + 0.35 * Math.max(0, this.voice.loud) },
       uAppear: { value: 0 },
       uImage: { value: 0 },
       uMesh: { value: 0 },
@@ -345,14 +354,14 @@ export class DreamObject {
       uColA: { value: p.a.clone() },
       uColB: { value: p.b.clone() },
       uTint: { value: 0.2 + 0.35 * this.intensity },
-      uTurb: { value: p.turb * this.size * (0.6 + this.intensity * 0.8) * 0.25 },
+      uTurb: { value: p.turb * this.size * (0.6 + this.intensity * 0.8) * 0.25 * (1 + 0.5 * Math.max(0, this.voice.loud) + 0.35 * this.voice.lively) * (1 - 0.5 * this.voice.whisper) },
       uFreq: { value: p.freq },
-      uSpeed: { value: p.speed },
+      uSpeed: { value: p.speed * (1 + 0.3 * this.voice.tempo + 0.2 * Math.max(0, this.voice.loud)) },
       uSink: { value: p.sink * this.size },
       uFloorY: { value: -this.home.y },
       uSize: { value: 0.022 * Math.sqrt(this.size) },
       uScale: pointScale,
-      uOpacity: { value: 1.0 },
+      uOpacity: { value: 1 - 0.45 * this.voice.whisper },
       uFogDensity: { value: 0.04 },
       uDof: dof,
     };
@@ -638,8 +647,8 @@ export class DreamObject {
       const o = u.uCondense.value * (1 - u.uDie.value);
       this.solid.visible = o > 0.01;
       for (const m of this.solidMats) {
-        m.opacity = o;
-        m.depthWrite = o > 0.6;
+        m.opacity = o * (1 - 0.45 * this.voice.whisper); // Geflüstertes bleibt auch fest durchscheinend
+        m.depthWrite = m.opacity > 0.6;
       }
     }
 
@@ -756,6 +765,12 @@ export class DreamObject {
         this.#path(t + 0.25, ahead);
         const vx = ahead.x - target.x, vz = ahead.z - target.z;
         if (vx * vx + vz * vz > 1e-6) yawWant = Math.atan2(vx, vz) - Math.atan2(this.forward.x, this.forward.y);
+        // Kreisbahnen und andere Wege weichen der Kamera aus, statt durch sie hindurchzuziehen
+        if (!this.standsOn) {
+          const cam = this.camera.position, cx = target.x - cam.x, cz = target.z - cam.z, cd = Math.hypot(cx, cz);
+          const clear = CAM_CLEAR + this.size * 0.5;
+          if (cd > 0.001 && cd < clear) { target.x = cam.x + (cx / cd) * clear; target.z = cam.z + (cz / cd) * clear; }
+        }
       }
       if (this.motion === "spin") yawWant = this.yaw + dt * 0.5;
     }
@@ -771,7 +786,10 @@ export class DreamObject {
     if (yawWant !== undefined) {
       let d = yawWant - this.yaw;
       d = Math.atan2(Math.sin(d), Math.cos(d)); // kürzester Weg
-      this.yaw += d * (1 - Math.exp(-dt * (0.5 + ramp * 1.5)));
+      let step = d * (1 - Math.exp(-dt * (0.5 + ramp * 1.5)));
+      // Wandernde drehen gemächlich, wie ein großes Tier, nicht wie eine Wetterfahne
+      if (this.roam) step = Math.max(-0.7 * dt, Math.min(0.7 * dt, step));
+      this.yaw += step;
     }
     g.rotation.y = this.yaw;
     if (this.motion !== "fly" || ramp === 0) g.rotation.z = 0;
@@ -791,7 +809,7 @@ export class DreamObject {
     const turnRate = (this.yaw - lastYaw) / dt;
     this._lastYaw = this.yaw;
 
-    const ref = (WANDER[this.motion]?.speed ?? 0.5) * Math.min(1.25, Math.sqrt(this.size / 1.6));
+    const ref = (WANDER[this.motion]?.speed ?? 0.5) * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace;
     const k = 1 - Math.exp(-dt * 2.5);
     u.uMove.value += (Math.min(1, v / ref) - u.uMove.value) * k;
     u.uTurn.value += (Math.max(-1, Math.min(1, turnRate / 0.5)) - u.uTurn.value) * k;
@@ -835,25 +853,35 @@ export class DreamObject {
   // Schreibt die Stelle in out und gibt die gewünschte Drehung zurück (oder undefined: Drehung bleibt).
   #wander(dt, t, out) {
     const m = WANDER[this.motion];
-    const speed = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)); // Große etwas schneller, aber nie hastig
+    const speed = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace; // Große etwas schneller, aber nie hastig
     const w = (this.roam ??= {
       pos: this.group.position.clone(), vel: new THREE.Vector3(), goal: new THREE.Vector3(),
       want: new THREE.Vector3(), away: new THREE.Vector3(), pauseUntil: 0, look: 0, heading: null, bank: 0,
+      stopHere: false, stuck: 0,
     });
-    if (w.goal.lengthSq() === 0) this.#pickGoal(w);
+    if (w.goal.lengthSq() === 0) this.#pickGoal(w, m);
 
     const pos = w.pos, want = w.want.set(0, 0, 0);
     const pausing = t < w.pauseUntil;
     if (!pausing) {
       const dx = w.goal.x - pos.x, dz = w.goal.z - pos.z, dist = Math.hypot(dx, dz);
-      if (dist < 1.2) {
-        if (Math.random() < m.pause) {
-          w.pauseUntil = t + 5 + Math.random() * 4;
-          w.look = (Math.random() < 0.5 ? -1 : 1) * 0.45; // Dreiviertelansicht statt frontal
+      // Kommt es dem Ziel nicht mehr näher (umkreist es, weil der Wendekreis zu groß ist)? Dann ein neues Ziel
+      if (dist < (w.best ?? Infinity) - 0.5) { w.best = dist; w.bestAt = t; }
+      else if (t - (w.bestAt ?? t) > 8) { w.best = Infinity; w.bestAt = t; w.stopHere = false; this.#pickGoal(w, m, true); }
+      if (w.stopHere && dist < 1.8) {
+        // Innehalten und zum Publikum schauen (Dreiviertelansicht), aber nur, wenn die Kamera ungefähr vorn liegt:
+        // ein Tier dreht sich nicht um 180°, nur um zu posieren. Danach nicht der fahrenden Kamera nachdrehen.
+        const c = this.camera.position, camDir = Math.atan2(c.x - pos.x, c.z - pos.z);
+        const off = wrapAngle(camDir - (w.dir ?? camDir));
+        if (Math.abs(off) < 1.9) {
+          w.pauseUntil = t + 4 + Math.random() * 3;
+          w.look = camDir - Math.sign(off || 1) * 0.45; // zur Seite, auf der es schon fast hinschaut
         }
-        this.#pickGoal(w);
+        this.#pickGoal(w, m);
+      } else if (!w.stopHere && dist < 2.5) {
+        this.#pickGoal(w, m); // ohne Halt schon vorher das nächste Ziel: fließende Bahn statt Wenden auf der Stelle
       } else {
-        const v = speed * Math.min(1, dist / 2.5); // vor dem Ziel sanft langsamer
+        const v = w.stopHere ? speed * Math.min(1, dist / 2.5) : speed; // nur vor einem Halt langsamer werden
         want.set((dx / dist) * v, 0, (dz / dist) * v);
       }
     }
@@ -862,8 +890,10 @@ export class DreamObject {
     for (const o of DreamObject.all()) {
       if (o === this || o.dying) continue;
       const away = w.away.subVectors(pos, o.group.position).setY(0);
-      const d = away.length(), min = (this.size + o.size) * 0.5 + 0.9;
-      if (d > 0.001 && d < min) want.addScaledVector(away, (speed * 1.6 * (1 - d / min)) / d);
+      // Stehendes (Baum, Haus) großzügig umgehen; anderen Wandernden reicht etwas Platz
+      const still = !o.roam;
+      const d = away.length(), min = (this.size + o.size) * (still ? 0.6 : 0.5) + (still ? 1.4 : 0.9);
+      if (d > 0.001 && d < min) want.addScaledVector(away, (speed * (still ? 2.5 : 1.6) * (1 - d / min)) / d);
     }
     // im Raum bleiben, weg von der Kamerabahn
     const radial = Math.hypot(pos.x, pos.z), limit = ROAM - this.size * 0.5;
@@ -871,49 +901,82 @@ export class DreamObject {
       want.x -= (pos.x / radial) * speed * (radial - limit);
       want.z -= (pos.z / radial) * speed * (radial - limit);
     }
+    // der Kamera nicht vor die Nase laufen
+    const cam = this.camera.position, cx = pos.x - cam.x, cz = pos.z - cam.z, cd = Math.hypot(cx, cz);
+    const clear = CAM_CLEAR + this.size * 0.5;
+    if (cd > 0.001 && cd < clear) want.add(w.away.set(cx, 0, cz).multiplyScalar((speed * 2 * (1 - cd / clear)) / cd));
 
-    // Geschwindigkeit ändert sich nur langsam: dadurch weiche Bögen statt Zickzack
-    const steer = want.sub(w.vel).setY(0);
-    const maxStep = speed * m.agility * dt;
-    if (steer.length() > maxStep) steer.setLength(maxStep);
-    w.vel.add(steer);
+    const fwd = Math.atan2(this.forward.x, this.forward.y);
+    if (m.heading) {
+      // Wie ein Tier: Die Blickrichtung dreht sich nur mit begrenzter Geschwindigkeit, gelaufen wird immer nach vorn.
+      // So entstehen Bögen statt Seitwärtsrutschen oder Hin-und-her-Pendeln. Vor einer scharfen Wende wird es langsamer.
+      w.dir ??= this.yaw + fwd;
+      w.spd ??= 0;
+      const wl = Math.hypot(want.x, want.z);
+      const goalDir = pausing ? w.look : wl > speed * 0.05 ? Math.atan2(want.x, want.z) : w.dir;
+      const diff = wrapAngle(goalDir - w.dir);
+      const turn = Math.max(-m.turn * dt, Math.min(m.turn * dt, diff));
+      w.dir = wrapAngle(w.dir + turn);
+      w.bank += (Math.max(-0.35, Math.min(0.35, (-turn / Math.max(dt, 1e-3)) * 0.9)) - w.bank) * Math.min(1, dt * 1.5);
+      const desired = pausing ? 0 : Math.min(wl, speed * 1.3) * (0.25 + 0.75 * Math.max(0, Math.cos(diff)));
+      w.spd += (desired - w.spd) * Math.min(1, dt * m.agility * 1.5);
+      w.vel.x = Math.sin(w.dir) * w.spd;
+      w.vel.z = Math.cos(w.dir) * w.spd;
+    } else {
+      // Treibendes: Geschwindigkeit ändert sich nur langsam, dadurch weiche Bögen
+      const steer = want.sub(w.vel).setY(0);
+      const maxStep = speed * m.agility * dt;
+      if (steer.length() > maxStep) steer.setLength(maxStep);
+      w.vel.add(steer);
+    }
     w.vel.y += ((w.goal.y - pos.y) * 0.15 - w.vel.y) * Math.min(1, dt * 0.8);
     pos.addScaledVector(w.vel, dt);
+    // Festgefahren zwischen Ausweichen und Ziel? Nach ein paar Sekunden ein anderes Ziel suchen
+    if (!pausing && Math.hypot(w.vel.x, w.vel.z) < speed * 0.2) {
+      if ((w.stuck += dt) > 3) { w.stuck = 0; w.stopHere = false; this.#pickGoal(w, m, true); }
+    } else w.stuck = 0;
     out.copy(pos);
     out.y += Math.sin(t * 0.5 + this.seed) * (this.motion === "walk" ? 0 : 0.12);
 
-    const fwd = Math.atan2(this.forward.x, this.forward.y);
-    if (pausing) {
-      const c = this.camera.position;
-      return Math.atan2(c.x - pos.x, c.z - pos.z) + w.look - fwd;
-    }
-    if (!m.heading) return undefined;
-    const sp = Math.hypot(w.vel.x, w.vel.z);
-    if (sp < speed * 0.15) return undefined;
-    const heading = Math.atan2(w.vel.x, w.vel.z);
-    if (w.heading !== null) {
-      const turn = Math.atan2(Math.sin(heading - w.heading), Math.cos(heading - w.heading)) / Math.max(dt, 1e-3);
-      w.bank += (Math.max(-0.35, Math.min(0.35, -turn * 0.9)) - w.bank) * Math.min(1, dt * 1.5);
-    }
-    w.heading = heading;
-    return heading - fwd;
+    if (!m.heading) return pausing ? w.look - fwd : undefined;
+    return w.dir - fwd;
   }
 
-  // Nächstes Ziel: einige Meter entfernt, wo noch Platz ist
-  #pickGoal(w) {
+  // Nächstes Ziel: einige Meter entfernt, wo noch Platz ist, und möglichst in Laufrichtung,
+  // damit Tiere in Bögen weiterziehen statt ständig umzukehren. anyDir: festgefahren, jede Richtung ist recht.
+  #pickGoal(w, m = WANDER[this.motion], anyDir = false) {
     const limit = ROAM - this.size * 0.5;
     const others = DreamObject.all();
+    const cam = this.camera.position;
+    const hx = w.dir !== undefined ? Math.sin(w.dir) : w.vel.x, hz = w.dir !== undefined ? Math.cos(w.dir) : w.vel.z;
+    const hs = Math.hypot(hx, hz);
     let best = null, bestScore = -Infinity;
     const c = new THREE.Vector3();
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 16; i++) {
       const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * limit;
       c.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-      const d = Math.hypot(c.x - w.pos.x, c.z - w.pos.z);
-      let room = 99;
-      for (const o of others) if (o !== this && !o.dying) room = Math.min(room, Math.hypot(c.x - o.group.position.x, c.z - o.group.position.z));
-      const score = Math.min(room, 6) - (d < 3 ? 4 : 0) - Math.max(0, d - 9);
+      const dx = c.x - w.pos.x, dz = c.z - w.pos.z, d = Math.hypot(dx, dz);
+      let room = 99, blocked = 0;
+      for (const o of others) {
+        if (o === this || o.dying) continue;
+        const op = o.group.position, need = (this.size + o.size) * 0.55;
+        room = Math.min(room, Math.hypot(c.x - op.x, c.z - op.z));
+        if (Math.hypot(c.x - op.x, c.z - op.z) < need) blocked += 6; // Ziel in einem anderen Objekt
+        // Weg führt mitten durch etwas Stehendes (Baum, Haus, Klavier)?
+        if (!o.roam && d > 0.01) {
+          const u = Math.max(0, Math.min(1, ((op.x - w.pos.x) * dx + (op.z - w.pos.z) * dz) / (d * d)));
+          if (Math.hypot(w.pos.x + dx * u - op.x, w.pos.z + dz * u - op.z) < need) blocked += 3;
+        }
+      }
+      const camGap = Math.hypot(c.x - cam.x, c.z - cam.z);
+      // Richtung: 1 geradeaus, -1 zurück
+      const ahead = hs > 0.05 && d > 0.01 ? (dx * hx + dz * hz) / (d * hs) : 0;
+      const score = Math.min(room, 6) - (d < 4 ? 4 : 0) - Math.max(0, d - 10)
+        + (anyDir ? 0 : 5 * ahead) - (camGap < CAM_CLEAR + 2 ? 4 : 0) - blocked;
       if (score > bestScore) { bestScore = score; best = c.clone(); }
     }
+    w.stopHere = Math.random() < (m?.pause ?? 0);
+    w.best = Infinity;
     const h = this.home.y, rnd = Math.random();
     if (this.motion === "fly") best.y = 2.8 + rnd * 2.4;
     else if (this.motion === "swim") best.y = Math.min(4.5, Math.max(1.2 + this.#halfY(), h + (rnd - 0.5) * 1.6));
