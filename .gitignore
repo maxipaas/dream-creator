@@ -5,6 +5,7 @@ cache/
 # environments and builds
 .venv/
 __pycache__/
+server/tools/cutout
 node_modules/
 dist/
 

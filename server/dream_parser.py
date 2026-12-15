@@ -17,6 +17,12 @@ Trenne zwei Ebenen:
    - Höchstens 3 pro Äußerung, nur die wichtigsten.
    - Orte, Wetter, Gefühle und Handlungen sind KEINE Objekte.
    - prompt: englische Bildbeschreibung genau EINES Objekts mit Material/Farbe, ohne Hintergrund.
+   - look: kurzer englischer Schlüssel für das Aussehen, damit schon erzeugte 3D-Modelle wiederverwendet werden.
+     Grundwort im Singular, dazu nur Merkmale, die das Aussehen deutlich ändern: ungewöhnliches Material oder
+     ungewöhnliche Farbe, eine deutlich andere Art. Größe, natürliche Farbe, Alter, Stimmung, Tun und Ort zählen nicht.
+     "ein riesiger Wal", "ein blauer Wal" -> "whale"; "ein Wal aus Glas" -> "glass whale"; "eine goldene Eule" ->
+     "golden owl"; "ein Uhu" -> "owl"; "ein Baum" -> "tree"; "ein Kirschbaum" -> "cherry tree"; "ein altes Klavier" -> "piano".
+     Passt ein Eintrag unter "Schon erzeugt" zum Ding, nimm genau diesen look.
    - body: Körperbau, bestimmt die Eigenbewegung:
      "quadruped" (Vierbeiner), "humanoid" (Mensch, menschenähnlich), "bird" (Vogel, Flügelwesen),
      "aquatic" (Fisch, Wal, Qualle, alles was schwimmt), "plant" (Baum, Blume, Pflanze), "object" (Gegenstand, Gebäude).
@@ -64,21 +70,22 @@ Regeln:
   ("der Vogel setzte sich auf das Klavier"), nimm dessen name als anchor und lege es nicht neu als Objekt an.
 
 Beispiel 1: "Im Wald saß eine Eule aus Gold."
-{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"filtered":false}
+{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","look":"golden owl","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"filtered":false}
 
 Beispiel 2: "Ich war traurig."
 {"objects":[],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"sadness","intensity":0.7,"valence":-0.7,"arousal":0.2},"filtered":false}
 
 Beispiel 3: "Überall waren Quallen."
-{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"filtered":false}
+{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","look":"jellyfish","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"filtered":false}
 
 Beispiel 4: "Neben mir stand ein Baum und ein Fuchs lief um ihn herum."
-{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"filtered":false}"""
+{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","look":"tree","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"filtered":false}"""
 
 
 class DreamObject(BaseModel):
     name: str
     prompt: str
+    look: str
     size: Literal["small", "medium", "large", "huge"]
     body: Literal["quadruped", "humanoid", "bird", "aquatic", "plant", "object"]
     motion: Literal["still", "float", "drift", "spin", "swim", "fall", "walk", "fly", "sway", "pulse"]
@@ -118,21 +125,23 @@ EMPTY = Dream(
 )
 
 
-def parse_dream(text: str, existing: list[str] | None = None) -> dict:
+def parse_dream(text: str, existing: list[str] | None = None, looks: list[str] | None = None) -> dict:
     """Claude zerlegt den Satz; ohne Schlüssel oder bei Netzfehlern springt der einfache Ersatz-Parser ein."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return fallback_parse(text)
     try:
-        return _parse_with_claude(text, existing or [])
+        return _parse_with_claude(text, existing or [], looks or [])
     except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
         print(f"[parser] Claude nicht erreichbar ({type(e).__name__}), nutze Ersatz-Parser")
         return fallback_parse(text)
 
 
-def _parse_with_claude(text: str, existing: list[str]) -> dict:
-    # Die vorhandenen Objekte stehen vor der Äußerung, damit Claude Bezüge auf frühere Träume erkennt
+def _parse_with_claude(text: str, existing: list[str], looks: list[str]) -> dict:
+    # Die vorhandenen Objekte stehen vor der Äußerung, damit Claude Bezüge auf frühere Träume erkennt;
+    # die schon erzeugten Aussehen, damit ein "Uhu" das fertige Modell "owl" bekommt
     world = ", ".join(existing) if existing else "nichts"
-    content = f"Schon in der Welt: {world}\n\nÄußerung: {text}"
+    made = ", ".join(looks) if looks else "nichts"
+    content = f"Schon in der Welt: {world}\nSchon erzeugt: {made}\n\nÄußerung: {text}"
     response = client.messages.parse(
         model=MODEL,
         max_tokens=4000,
@@ -191,7 +200,7 @@ def fallback_parse(text: str) -> dict:
         if len(w) < 3 or not w[0].isupper() or w in _STOP or w.lower() in _SCENE_WORDS or w in seen:
             continue
         seen.add(w)
-        objects.append({"name": w, "prompt": w, "size": "medium", "body": "object", "motion": "float",
+        objects.append({"name": w, "prompt": w, "look": w.lower(), "size": "medium", "body": "object", "motion": "float",
                         "placement": "air", "relation": None, "anchor": None, "sound": None})
         if len(objects) == 3:
             break

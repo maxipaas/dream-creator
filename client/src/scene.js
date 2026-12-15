@@ -385,11 +385,16 @@ export function createWorld(container, hooks = {}) {
   dream.uniforms.uAspect.value = camera.aspect;
 
   let orbit = Math.PI / 2;
+  // Blickpunkt der Kamera: die Weltmitte, oder ein Stück zu dem hin, was gerade frisch geträumt wird
+  const CENTER = new THREE.Vector3(0, 2.2, 0);
+  const look = new THREE.Vector3();
+  const focusAt = CENTER.clone();
+  let focusW = 0;
   const tmp = new THREE.Color();
   const lit = new THREE.Color();
 
-  // shadows: Liste [x, z, Radius, Stärke] der Objekte
-  function update(dt, t, shadows = []) {
+  // shadows: Liste [x, z, Radius, Stärke] der Objekte; focus: Stelle des frisch Geträumten oder null
+  function update(dt, t, shadows = [], focus = null) {
     const k = 1 - Math.exp(-dt * 0.6); // weiches Annähern, ca. 5 s bis zum Ziel
     const pal = palette(target.emotion);
     const strength = Math.min(1, target.intensity);
@@ -448,9 +453,15 @@ export function createWorld(container, hooks = {}) {
     dream.uniforms.uFlash.value = flash;
 
     // Kamera kreist langsam um die Welt; schneller bei aufgewühlter Stimmung. Start vorn (+z).
-    orbit += dt * (0.025 + target.arousal * 0.04);
+    // Entsteht gerade ein Traum, fährt sie langsamer und wendet sich ihm zu, danach weiter zur Mitte.
+    if (focus) {
+      if (focusW < 0.02) focusAt.copy(focus);
+      else focusAt.lerp(focus, 1 - Math.exp(-dt * 0.8));
+    }
+    focusW += ((focus ? 1 : 0) - focusW) * (1 - Math.exp(-dt * (focus ? 0.5 : 0.2)));
+    orbit += dt * (0.025 + target.arousal * 0.04) * (1 - 0.8 * focusW);
     camera.position.set(Math.cos(orbit) * 13, 3.2 + Math.sin(t * 0.07) * 0.8, Math.sin(orbit) * 13);
-    camera.lookAt(0, 2.2, 0);
+    camera.lookAt(look.copy(CENTER).lerp(focusAt, 0.6 * focusW));
 
     dream.uniforms.uTime.value = t;
     dream.uniforms.uGrain.value = 0.045 + target.arousal * 0.03;

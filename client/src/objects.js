@@ -14,6 +14,15 @@ const SIZES = { small: 0.9, medium: 1.6, large: 2.6, huge: 4.0 };
 // Körperart -> Verformung im Shader (0 keine, 1 atmen, 2 Flügel, 3 Schwimmwelle, 4 wiegen, 5 pulsieren)
 const DEFORM = { object: 0, quadruped: 1, humanoid: 1, bird: 2, aquatic: 3, plant: 4 };
 const gltf = new GLTFLoader();
+// Freies Wandern nach dem Entstehen: Tempo in m/s (für mittelgroße Objekte), Wendigkeit, und ob sich der Körper
+// in Bewegungsrichtung dreht. Alles andere (schweben, pulsieren, stehen …) bleibt an seinem Platz.
+const WANDER = {
+  walk: { speed: 0.42, agility: 0.5, heading: true, pause: 0.45 },
+  swim: { speed: 0.5, agility: 0.45, heading: true, pause: 0.35 },
+  fly: { speed: 0.75, agility: 0.6, heading: true, pause: 0 },
+  drift: { speed: 0.14, agility: 0.3, heading: false, pause: 0 },
+};
+const ROAM = 8.5; // Radius um die Weltmitte, in dem gewandert wird; die Kamera kreist im Abstand 13
 
 // Gemeinsamer GLSL-Baustein, damit Partikel und festes Modell sich exakt gleich bewegen
 const DEFORM_GLSL = /* glsl */ `
@@ -178,6 +187,9 @@ function loadImage(url) {
 }
 
 export class DreamObject {
+  // Alle Objekte der Welt (setzt main.js), damit Wandernde einander ausweichen
+  static all = () => [];
+
   // lookup(id) liefert ein anderes Traumobjekt, z. B. das, auf dem dieses steht
   constructor(data, parent, camera, lookup = () => null, quiet = false) {
     this.id = data.id;
@@ -193,6 +205,18 @@ export class DreamObject {
     this.placement = data.placement || "air";
     this.orbit = data.orbit ? { center: new THREE.Vector3(...data.orbit.center), radius: data.orbit.radius } : null;
     this.standsOn = data.stands_on || null;
+    // Bezug auf ein anderes Objekt: das ist inzwischen vielleicht weitergewandert, also an seiner jetzigen Stelle ansetzen
+    const anchor = data.anchor_id && lookup(data.anchor_id);
+    if (anchor && !anchor.dying && data.offset) {
+      this.home.copy(anchor.group.position).add(new THREE.Vector3(...data.offset));
+      if (this.orbit) this.orbit.center.set(anchor.group.position.x, this.orbit.center.y, anchor.group.position.z);
+    }
+    this.orbitAnchor = data.relation === "around" ? data.anchor_id || null : null;
+    // Frisch Geträumtes: die Kamera schaut hin, bis es sich zum ersten Mal verdichtet hat
+    this.fresh = !quiet;
+    this.freshUntil = Infinity;
+    this.bornAt = null;
+    this.roam = null;
     this.forward = new THREE.Vector2(0, 1); // Blickrichtung des Modells (x, z), wird am Modell bestimmt
     this.meshTime = null;
     this.yaw = 0;
@@ -294,16 +318,22 @@ export class DreamObject {
     }
   }
 
-  // Silhouette: nur Pixel, die nicht zum weißen Hintergrund gehören
+  // Silhouette: beim freigestellten Bild (PNG mit Transparenz) genau die Form des Motivs,
+  // sonst alle Pixel, die nicht zum weißen Hintergrund gehören (dann fehlen helle Stellen des Motivs)
   async #takeImage(url) {
     const { w, h, data } = pixels(await loadImage(url), 192);
+    let clear = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 128) clear++;
+    const cut = clear > (w * h) / 20;
     const fg = [];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = (y * w + x) * 4;
         const r = data[i], g = data[i + 1], b = data[i + 2];
         const max = Math.max(r, g, b), min = Math.min(r, g, b);
-        const background = min > 225 && max - min < 30;
+        // Auch im freigestellten Bild fällt reines Weiß weg: zwischen feinen Fäden (Quallententakel, Zweige)
+        // nimmt die Maske den Hintergrund mit. Helle Motive verlieren dabei nur ihre reinweißen Glanzlichter.
+        const background = cut ? min > 244 && max - min < 10 : min > 225 && max - min < 30;
         if (!background && data[i + 3] > 128) fg.push(i);
       }
     }
@@ -484,6 +514,7 @@ export class DreamObject {
       if (this.want.condense === 0 && t > this.meshReadyAt + this.nextCondense) {
         this.want.condense = 1;
         this.condenseUntil = t + this.#span(this.pal.solid);
+        if (this.fresh) this.freshUntil = Math.min(this.freshUntil, t + 8);
         events.emit("condense", this);
       } else if (this.want.condense === 1 && t > this.condenseUntil) {
         this.want.condense = 0;
@@ -492,6 +523,9 @@ export class DreamObject {
         this.nextCondense = this.#span(this.pal.loose);
       }
     }
+
+    this.bornAt ??= t;
+    if (this.fresh && (t > this.freshUntil || t - this.bornAt > 75 || this.dying)) this.fresh = false;
 
     u.uAppear.value = ease(u.uAppear.value, this.want.appear, 0.45);
     u.uImage.value = ease(u.uImage.value, this.want.image, 0.5);
@@ -560,6 +594,8 @@ export class DreamObject {
       // um einen Bezugspunkt herum, mit einer Geschwindigkeit, die zur Bewegungsart passt
       const speed = { walk: 0.7, swim: 0.9, fly: 1.4 }[this.motion] ?? 0.6;
       const c = this.orbit.center, r = this.orbit.radius;
+      const a0 = this.orbitAnchor && this.lookup(this.orbitAnchor);
+      if (a0 && !a0.dying) c.set(a0.group.position.x, c.y, a0.group.position.z); // kreist um die jetzige Stelle
       const a = (time * speed) / r + s;
       out.set(c.x + Math.cos(a) * r, ground ? 0 : c.y + Math.sin(time * 0.5 + s) * 0.3, c.z + Math.sin(a) * r);
       return true;
@@ -611,6 +647,8 @@ export class DreamObject {
         if (this.home.y < -1) this.home.y = 9;
         target.y = this.home.y;
       }
+    } else if (this.#roams()) {
+      yawWant = this.#wander(dt, t, target);
     } else {
       const directed = this.#path(t, target);
       if (directed) {
@@ -636,6 +674,104 @@ export class DreamObject {
       this.yaw += d * (1 - Math.exp(-dt * (0.5 + ramp * 1.5)));
     }
     g.rotation.y = this.yaw;
-    g.rotation.z = this.motion === "fly" && ramp > 0 ? Math.sin(t * 0.4 + this.seed) * 0.15 * ramp : 0;
+    if (this.motion !== "fly" || ramp === 0) g.rotation.z = 0;
+    else if (this.roam) g.rotation.z = this.roam.bank * ramp; // in die Kurve legen
+    else g.rotation.z = Math.sin(t * 0.4 + this.seed) * 0.15 * ramp;
+  }
+
+  // Frei im Raum unterwegs: alles, was läuft, schwimmt, fliegt oder treibt, solange es nicht kreist oder auf etwas steht
+  #roams() {
+    return WANDER[this.motion] && !this.orbit && !this.standsOn;
+  }
+
+  // Ruhiges Wandern von Ziel zu Ziel mit weichen Kurven. Weicht anderen Objekten aus und bleibt im Raum.
+  // Läufer und Schwimmer halten an Zielen manchmal inne und wenden sich dem Publikum zu.
+  // Schreibt die Stelle in out und gibt die gewünschte Drehung zurück (oder undefined: Drehung bleibt).
+  #wander(dt, t, out) {
+    const m = WANDER[this.motion];
+    const speed = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)); // Große etwas schneller, aber nie hastig
+    const w = (this.roam ??= {
+      pos: this.group.position.clone(), vel: new THREE.Vector3(), goal: new THREE.Vector3(),
+      want: new THREE.Vector3(), away: new THREE.Vector3(), pauseUntil: 0, look: 0, heading: null, bank: 0,
+    });
+    if (w.goal.lengthSq() === 0) this.#pickGoal(w);
+
+    const pos = w.pos, want = w.want.set(0, 0, 0);
+    const pausing = t < w.pauseUntil;
+    if (!pausing) {
+      const dx = w.goal.x - pos.x, dz = w.goal.z - pos.z, dist = Math.hypot(dx, dz);
+      if (dist < 1.2) {
+        if (Math.random() < m.pause) {
+          w.pauseUntil = t + 5 + Math.random() * 4;
+          w.look = (Math.random() < 0.5 ? -1 : 1) * 0.45; // Dreiviertelansicht statt frontal
+        }
+        this.#pickGoal(w);
+      } else {
+        const v = speed * Math.min(1, dist / 2.5); // vor dem Ziel sanft langsamer
+        want.set((dx / dist) * v, 0, (dz / dist) * v);
+      }
+    }
+
+    // anderen ausweichen
+    for (const o of DreamObject.all()) {
+      if (o === this || o.dying) continue;
+      const away = w.away.subVectors(pos, o.group.position).setY(0);
+      const d = away.length(), min = (this.size + o.size) * 0.5 + 0.9;
+      if (d > 0.001 && d < min) want.addScaledVector(away, (speed * 1.6 * (1 - d / min)) / d);
+    }
+    // im Raum bleiben, weg von der Kamerabahn
+    const radial = Math.hypot(pos.x, pos.z), limit = ROAM - this.size * 0.5;
+    if (radial > limit) {
+      want.x -= (pos.x / radial) * speed * (radial - limit);
+      want.z -= (pos.z / radial) * speed * (radial - limit);
+    }
+
+    // Geschwindigkeit ändert sich nur langsam: dadurch weiche Bögen statt Zickzack
+    const steer = want.sub(w.vel).setY(0);
+    const maxStep = speed * m.agility * dt;
+    if (steer.length() > maxStep) steer.setLength(maxStep);
+    w.vel.add(steer);
+    w.vel.y += ((w.goal.y - pos.y) * 0.15 - w.vel.y) * Math.min(1, dt * 0.8);
+    pos.addScaledVector(w.vel, dt);
+    out.copy(pos);
+    out.y += Math.sin(t * 0.5 + this.seed) * (this.motion === "walk" ? 0 : 0.12);
+
+    const fwd = Math.atan2(this.forward.x, this.forward.y);
+    if (pausing) {
+      const c = this.camera.position;
+      return Math.atan2(c.x - pos.x, c.z - pos.z) + w.look - fwd;
+    }
+    if (!m.heading) return undefined;
+    const sp = Math.hypot(w.vel.x, w.vel.z);
+    if (sp < speed * 0.15) return undefined;
+    const heading = Math.atan2(w.vel.x, w.vel.z);
+    if (w.heading !== null) {
+      const turn = Math.atan2(Math.sin(heading - w.heading), Math.cos(heading - w.heading)) / Math.max(dt, 1e-3);
+      w.bank += (Math.max(-0.35, Math.min(0.35, -turn * 0.9)) - w.bank) * Math.min(1, dt * 1.5);
+    }
+    w.heading = heading;
+    return heading - fwd;
+  }
+
+  // Nächstes Ziel: einige Meter entfernt, wo noch Platz ist
+  #pickGoal(w) {
+    const limit = ROAM - this.size * 0.5;
+    const others = DreamObject.all();
+    let best = null, bestScore = -Infinity;
+    const c = new THREE.Vector3();
+    for (let i = 0; i < 8; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * limit;
+      c.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+      const d = Math.hypot(c.x - w.pos.x, c.z - w.pos.z);
+      let room = 99;
+      for (const o of others) if (o !== this && !o.dying) room = Math.min(room, Math.hypot(c.x - o.group.position.x, c.z - o.group.position.z));
+      const score = Math.min(room, 6) - (d < 3 ? 4 : 0) - Math.max(0, d - 9);
+      if (score > bestScore) { bestScore = score; best = c.clone(); }
+    }
+    const h = this.home.y, rnd = Math.random();
+    if (this.motion === "fly") best.y = 2.8 + rnd * 2.4;
+    else if (this.motion === "swim") best.y = Math.min(4.5, Math.max(1.2 + this.#halfY(), h + (rnd - 0.5) * 1.6));
+    else best.y = h + (rnd - 0.5) * 0.8;
+    w.goal.copy(best);
   }
 }

@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 import dream_parser
 import generator
+import library
 import world
 
 clients: set[WebSocket] = set()
@@ -42,12 +43,16 @@ async def handle_utterance(text: str) -> None:
         return
     log(f"gehört: {text}")
     world.mark_dream()
+    epoch = world.epoch
     view = world.viewer_pose()  # "ich" ist dort, wo die Kamera beim Sprechen war, auch wenn sie weiterfährt
     await broadcast({"type": "heard", "text": text})
 
     t = time.time()
-    dream = await asyncio.to_thread(dream_parser.parse_dream, text, world.names())
-    log(f"zerlegt in {time.time() - t:.1f}s: {[(o['name'], o.get('placement'), o.get('relation'), o.get('anchor')) for o in dream['objects']]}, Szene {dream['scene']}")
+    dream = await asyncio.to_thread(dream_parser.parse_dream, text, world.names(), library.looks())
+    log(f"zerlegt in {time.time() - t:.1f}s: {[(o['name'], o.get('look'), o.get('placement'), o.get('relation'), o.get('anchor')) for o in dream['objects']]}, Szene {dream['scene']}")
+    if world.epoch != epoch:
+        log("verworfen: die Welt wurde inzwischen zurückgesetzt")
+        return
     if dream.get("filtered"):
         log("Inhaltsfilter: Äußerung wurde umgedeutet oder gekürzt")
 
@@ -64,32 +69,85 @@ async def handle_utterance(text: str) -> None:
             await broadcast({"type": "remove", "id": oid})
         await broadcast({"type": "object", "object": entry})
         if generator.enabled():
-            asyncio.create_task(materialize(entry["id"], entry["prompt"]))
+            asyncio.create_task(materialize(entry["id"], entry["prompt"], entry.get("look")))
             if entry.get("sound") and generator.SOUND:
-                asyncio.create_task(make_sound(entry["id"], entry["sound"]))
+                asyncio.create_task(make_sound(entry["id"], entry["sound"], entry.get("look")))
 
 
-async def materialize(oid: str, prompt: str) -> None:
-    """Stufe 2 (Bild) und Stufe 3 (3D-Modell) für ein Objekt."""
+async def materialize(oid: str, prompt: str, look: str | None = None) -> None:
+    """Stufe 2 (Bild) und Stufe 3 (3D-Modell) für ein Objekt. Schon einmal erzeugte Dinge kommen aus der Bibliothek."""
+    # Im Demo-Modus zählt jedes vorhandene Modell, sonst nur eines in der heutigen Qualität
+    known = library.find_model(look, any_quality=generator.DEMO)
+    if known:
+        await show_known(oid, *known)
+        log(f"Bibliothek: '{library.norm(look)}' ohne neue Erzeugung")
+        return
+    if generator.DEMO:
+        await materialize_demo(oid, prompt)
+        return
     try:
         t = time.time()
         image = await generator.object_image(prompt)
         log(f"Bild für '{prompt}' nach {time.time() - t:.1f}s")
-        if world.update_object(oid, stage="image", image_url=image):
-            await broadcast({"type": "update", "id": oid, "stage": "image", "image_url": image})
+        shown = await show_cutout(image)
+        if world.update_object(oid, stage="image", image_url=shown):
+            await broadcast({"type": "update", "id": oid, "stage": "image", "image_url": shown})
 
-        mesh = await generator.object_mesh(prompt, image)
+        mesh = await generator.object_mesh(prompt, shown)  # freigestellt: sauberere Form
         log(f"3D für '{prompt}' nach {time.time() - t:.1f}s")
+        library.add_model(look, prompt, image, mesh)  # beim nächsten Mal sofort da
         if world.update_object(oid, stage="mesh", mesh_url=mesh):
             await broadcast({"type": "update", "id": oid, "stage": "mesh", "mesh_url": mesh})
     except Exception as e:  # ein gescheitertes Objekt bleibt einfach auf der letzten Stufe stehen
         log(f"Generierung für '{prompt}' fehlgeschlagen: {e}")
 
 
-async def make_sound(oid: str, description: str) -> None:
+async def show_cutout(image: str) -> str:
+    """Freigestelltes Bild für die Partikel-Silhouette; bei Problemen das Original (dann greift im Browser der Weiß-Filter).
+    Auch TRELLIS bekommt das freigestellte Bild: im Test deutlich sauberere Modelle."""
+    try:
+        return await generator.cutout(image)
+    except Exception as e:
+        log(f"Freistellen: {e}")
+        return image
+
+
+async def materialize_demo(oid: str, prompt: str) -> None:
+    """Demo: vorhandenes Modell aus dem Cache, mit gespielten Wartezeiten, damit die Stufen sichtbar bleiben."""
+    found = generator.from_library(prompt, generator.LIBRARY)
+    if not found:
+        log(f"Demo: kein Modell für '{prompt}' im Cache, bleibt ein Partikelschwarm")
+        return
+    await show_known(oid, *found)
+    log(f"Demo: '{prompt}' aus dem Cache")
+
+
+async def show_known(oid: str, image: str, mesh: str) -> None:
+    """Vorhandenes Bild und Modell, mit kurzen gespielten Wartezeiten, damit die Stufen sichtbar bleiben."""
+    await asyncio.sleep(2.5)
+    image = await show_cutout(image)
+    if world.update_object(oid, stage="image", image_url=image):
+        await broadcast({"type": "update", "id": oid, "stage": "image", "image_url": image})
+    await asyncio.sleep(6)
+    if world.update_object(oid, stage="mesh", mesh_url=mesh):
+        await broadcast({"type": "update", "id": oid, "stage": "mesh", "mesh_url": mesh})
+
+
+async def make_sound(oid: str, description: str, look: str | None = None) -> None:
     """Optional: ein kurzes KI-Geräusch für das Objekt (Walgesang, Schnauben); läuft parallel zu Bild und Modell."""
+    known = library.find_sound(look)
+    if known:
+        if world.update_object(oid, sound_url=known):
+            await broadcast({"type": "update", "id": oid, "sound_url": known})
+        return
+    if generator.DEMO:
+        found = generator.from_library(description, generator.SOUND_LIBRARY)
+        if found and world.update_object(oid, sound_url=found[0]):
+            await broadcast({"type": "update", "id": oid, "sound_url": found[0]})
+        return
     try:
         url = await generator.object_sound(description)
+        library.add(look, sound=url.rsplit("/", 1)[-1])
         if world.update_object(oid, sound_url=url):
             await broadcast({"type": "update", "id": oid, "sound_url": url})
     except Exception as e:
@@ -111,6 +169,12 @@ async def caretaker() -> None:
 
 
 async def make_sky(prompt: str) -> None:
+    if generator.DEMO:
+        found = generator.from_library(prompt, generator.SKY_LIBRARY)
+        if found and world.scene["sky_prompt"] == prompt:  # sonst bleibt der bisherige Himmel
+            world.scene["sky_url"] = found[0]
+            await broadcast({"type": "scene", "scene": world.scene, "mood": world.mood})
+        return
     try:
         url = await generator.sky_image(prompt)
         if world.scene["sky_prompt"] == prompt:  # inzwischen kein neuerer Himmel angefordert
@@ -135,6 +199,8 @@ async def lifespan(_app: FastAPI):
     global loop
     loop = asyncio.get_running_loop()
     asyncio.create_task(caretaker())
+    if generator.DEMO:
+        log("Demo-Modus: nur Modelle aus dem Cache, keine fal-Aufrufe")
     log(f"Parser: {'Claude ' + dream_parser.MODEL if os.environ.get('ANTHROPIC_API_KEY') else 'Ersatz-Parser (kein ANTHROPIC_API_KEY)'}")
     log(f"Generierung: {'fal.ai' if generator.enabled() else 'aus (kein FAL_KEY), Objekte bleiben Platzhalter'}")
     if os.environ.get("MIC") == "1":
@@ -159,7 +225,11 @@ async def ws_endpoint(ws: WebSocket):
             msg = await ws.receive_json()
             if msg.get("type") == "dream":  # Texteingabe zum Testen ohne Mikrofon
                 asyncio.create_task(handle_utterance(msg.get("text", "")))
+            elif msg.get("type") == "reset":  # Taste R im Testmodus
+                world.reset()
+                log("Welt zurückgesetzt")
+                await broadcast(world.snapshot())
             elif msg.get("type") == "camera":
-                world.set_viewer(msg.get("x"), msg.get("z"))
+                world.set_viewer(msg.get("x"), msg.get("z"), msg.get("fx"), msg.get("fz"))
     except WebSocketDisconnect:
         clients.discard(ws)

@@ -64,6 +64,7 @@ window.addEventListener("pointerdown", unlock);
 window.addEventListener("keydown", unlock);
 unlock();
 const objects = new Map();
+DreamObject.all = () => objects.values();
 const heard = document.getElementById("heard");
 const ear = document.getElementById("ear");
 const status = document.getElementById("status");
@@ -74,6 +75,12 @@ if (new URLSearchParams(location.search).has("debug")) document.body.classList.a
 window.addEventListener("keydown", (e) => {
   if ((e.key === "+" || e.key === "-") && document.activeElement !== input) {
     console.log("Lautstärke", audio.volume(e.key === "+" ? 0.05 : -0.05).toFixed(2));
+  }
+  // Testmodus: R setzt die ganze Welt auf den Ausgangspunkt zurück (auf dem Server, also für alle Bildschirme)
+  if (e.key.toLowerCase() === "r" && document.activeElement !== input && document.body.classList.contains("debug")) {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "reset" }));
+    heard.classList.remove("show");
+    e.preventDefault();
   }
   if (e.key.toLowerCase() === "t" && document.activeElement !== input) {
     document.body.classList.toggle("debug");
@@ -141,17 +148,27 @@ input.addEventListener("keydown", (e) => {
 });
 
 const timer = new THREE.Timer();
+const focus = new THREE.Vector3();
 function frame(now) {
   timer.update(now);
   const dt = Math.min(timer.getDelta(), 0.1);
   const t = timer.getElapsed();
   const fog = world.fogDensity();
   const shadows = [];
+  let fresh = 0;
+  focus.set(0, 0, 0);
   for (const [id, obj] of objects) {
     if (!obj.update(dt, t, fog)) objects.delete(id);
-    else shadows.push(obj.shadow());
+    else {
+      shadows.push(obj.shadow());
+      if (obj.fresh) {
+        focus.add(obj.group.position);
+        fresh++;
+      }
+    }
   }
-  world.update(dt, t, shadows);
+  // Die Kamera schaut auf das, was gerade frisch geträumt wird
+  world.update(dt, t, shadows, fresh ? focus.divideScalar(fresh) : null);
   audio.setWeather({ rain: world.weatherAmount("rain"), ash: world.weatherAmount("ash") });
   audio.listen(world.camera, t);
   voiceTick(t);
@@ -162,7 +179,8 @@ function frame(now) {
 setInterval(() => {
   if (ws?.readyState === WebSocket.OPEN) {
     const p = world.camera.position;
-    ws.send(JSON.stringify({ type: "camera", x: +p.x.toFixed(2), z: +p.z.toFixed(2) }));
+    const d = world.camera.getWorldDirection(camDir);
+    ws.send(JSON.stringify({ type: "camera", x: +p.x.toFixed(2), z: +p.z.toFixed(2), fx: +d.x.toFixed(3), fz: +d.z.toFixed(3) }));
   }
 }, 500);
 

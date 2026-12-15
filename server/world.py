@@ -27,6 +27,7 @@ scene = dict(DEFAULT_SCENE)
 mood = dict(DEFAULT_MOOD)
 objects: dict[str, dict] = {}
 last_dream = time.time()
+epoch = 0  # zählt Resets
 
 
 def _mix_hex(a: str, b: str, t: float) -> str:
@@ -74,21 +75,28 @@ def apply_scene(new: dict, new_mood: dict) -> bool:
 # --- Raum ---
 # Die Kamera kreist im Abstand 13 um die Weltmitte. "ich" ist die Kamera im Moment des Sprechens;
 # der Browser meldet ihre Position laufend. Bezüge zum Betrachter werden in deren Blickrichtung gerechnet.
-viewer = {"x": 0.0, "z": 13.0}
+viewer = {"x": 0.0, "z": 13.0, "fx": None, "fz": None}
 # ungefähre halbe Höhe je Größe; der Browser korrigiert Bodenobjekte später auf die echte Modellhöhe
 HALF = {"small": 0.45, "medium": 0.8, "large": 1.3, "huge": 2.0}
 
 
-def set_viewer(x, z) -> None:
+def set_viewer(x, z, fx=None, fz=None) -> None:
     if isinstance(x, (int, float)) and isinstance(z, (int, float)) and math.hypot(x, z) > 1:
         viewer["x"], viewer["z"] = float(x), float(z)
+        # Blickrichtung der Kamera auf dem Boden; sie schaut nicht immer genau zur Mitte
+        ok = isinstance(fx, (int, float)) and isinstance(fz, (int, float)) and math.hypot(fx, fz) > 0.1
+        viewer["fx"], viewer["fz"] = (float(fx), float(fz)) if ok else (None, None)
 
 
 def viewer_pose() -> dict:
-    """Kamerastandpunkt mit Blickrichtung (zur Mitte) und Rechts-Richtung, jeweils auf dem Boden."""
+    """Kamerastandpunkt mit Blickrichtung und Rechts-Richtung, jeweils auf dem Boden."""
     x, z = viewer["x"], viewer["z"]
-    d = math.hypot(x, z)
-    fx, fz = -x / d, -z / d
+    if viewer["fx"] is not None:
+        fx, fz = viewer["fx"], viewer["fz"]
+    else:
+        fx, fz = -x, -z  # zur Mitte
+    d = math.hypot(fx, fz)
+    fx, fz = fx / d, fz / d
     return {"x": x, "z": z, "fwd": (fx, fz), "right": (-fz, fx)}
 
 
@@ -111,11 +119,12 @@ def _roomiest(candidates: list[tuple[float, float]]) -> tuple[float, float]:
 
 
 def _free_spot(view: dict) -> tuple[float, float]:
-    """Freie Stelle im Blickfeld der Kamera beim Sprechen, damit man den eigenen Traum entstehen sieht."""
+    """Freie Stelle nah und mittig im Blickfeld der Kamera beim Sprechen, damit man den eigenen Traum entstehen sieht.
+    Erst danach ziehen bewegte Objekte in den Raum hinaus (im Browser)."""
     cands = []
     for _ in range(16):
-        ahead = random.uniform(9.0, 21.0)
-        cands.append(_view_point(view, ahead, random.uniform(-1, 1) * ahead * 0.5))
+        ahead = random.uniform(6.5, 10.0)
+        cands.append(_view_point(view, ahead, random.uniform(-1, 1) * ahead * 0.28))
     return _roomiest(cands)
 
 
@@ -136,7 +145,7 @@ def _height(o: dict, placement: str) -> float:
     if placement == "ground":
         return _half(o)
     if placement == "high":
-        return random.uniform(4.5, 6.5)
+        return random.uniform(4.2, 5.4)  # hoch, aber aus der Nähe noch im Bild
     return random.uniform(1.6, 3.4)
 
 
@@ -164,7 +173,7 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
             x, z = V(5.5, random.uniform(-2, 2))
             y = h
         elif relation == "behind":
-            x, z = V(21.0, random.uniform(-3, 3))  # hinter der Kamera wäre unsichtbar: ganz hinten im Blick
+            x, z = V(14.0, random.uniform(-2, 2))  # hinter der Kamera wäre unsichtbar: hinten im Blick, jenseits der Mitte
         else:  # near: die Seite und Stelle, an der noch am meisten Platz ist
             x, z = _roomiest([V(random.uniform(4.5, 7.0), sd * random.uniform(2.4, 4.5)) for sd in (-1, 1) for _ in range(4)])
     elif anchor:
@@ -207,15 +216,21 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
     placed = placed if placed is not None else {}
     oid = uuid.uuid4().hex[:8]
     position, orbit, stands_on = _place(obj, placed, view or viewer_pose())
-    # Ein erneut erwähntes Objekt ("die Krähe auf dem Klavier") wird nicht so bald vergessen
+    # Ein erneut erwähntes Objekt ("die Krähe auf dem Klavier") wird nicht so bald vergessen.
+    # Bezugsobjekte wandern im Browser frei herum: dort wird die Lage relativ zu ihrer aktuellen Stelle gesetzt.
+    anchor_id, offset = None, None
     if obj.get("anchor"):
         a = _find_anchor(obj["anchor"], placed)
         if isinstance(a, dict):
             a["expires"] = max(a["expires"], time.time() + LIFE[0])
+            if obj.get("relation") and not stands_on:
+                anchor_id = a["id"]
+                offset = [round(position[i] - a["position"][i], 2) for i in range(3)]
     entry = {
         "id": oid,
         "name": obj["name"],
         "prompt": obj["prompt"],
+        "look": obj.get("look"),
         "size": obj["size"],
         "motion": obj["motion"],
         "body": obj.get("body", "object"),
@@ -223,6 +238,8 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
         "relation": obj.get("relation"),
         "orbit": orbit,
         "stands_on": stands_on,
+        "anchor_id": anchor_id,
+        "offset": offset,
         # Das Gefühl der Äußerung färbt den Partikelschwarm, aus dem das Objekt entsteht
         "emotion": (obj_mood or mood).get("emotion", "neutral"),
         "intensity": (obj_mood or mood).get("intensity", 0.0),
@@ -265,6 +282,18 @@ def forget() -> list[str]:
     for oid in gone:
         del objects[oid]
     return gone
+
+
+def reset() -> None:
+    """Zurück zum Ausgangspunkt: leerer Traumraum wie direkt nach dem Start (Taste R im Testmodus)."""
+    global last_dream, epoch
+    objects.clear()
+    scene.clear()
+    scene.update(DEFAULT_SCENE)
+    mood.clear()
+    mood.update(DEFAULT_MOOD)
+    last_dream = time.time()
+    epoch += 1  # Träume, die gerade noch zerlegt werden, gehören zur alten Welt und werden verworfen
 
 
 def mark_dream() -> None:
