@@ -88,6 +88,27 @@ def set_viewer(x, z, fx=None, fz=None) -> None:
         viewer["fx"], viewer["fz"] = (float(fx), float(fz)) if ok else (None, None)
 
 
+# Wo bewegte Objekte gerade sind (meldet der Browser), damit Neues nicht in ihnen entsteht
+live: dict[str, tuple[float, float]] = {}
+# ungefährer Radius der Grundfläche je Größe
+FOOT = {"small": 0.5, "medium": 0.9, "large": 1.4, "huge": 2.2}
+GAP = 0.5  # etwas Luft zwischen zwei Objekten, mehr braucht es nicht
+
+
+def set_live(positions) -> None:
+    if not isinstance(positions, dict):
+        return
+    live.clear()
+    for oid, p in positions.items():
+        if oid in objects and isinstance(p, list) and len(p) == 2 and all(isinstance(v, (int, float)) for v in p):
+            live[oid] = (float(p[0]), float(p[1]))
+
+
+def _where(o: dict) -> tuple[float, float]:
+    """Wo ein Objekt gerade ist: beim Herumlaufen die gemeldete Stelle, sonst die Stelle, an der es entstand."""
+    return live.get(o["id"]) or (o["position"][0], o["position"][2])
+
+
 def viewer_pose() -> dict:
     """Kamerastandpunkt mit Blickrichtung und Rechts-Richtung, jeweils auf dem Boden."""
     x, z = viewer["x"], viewer["z"]
@@ -111,11 +132,26 @@ def _half(o: dict) -> float:
     return HALF.get(o.get("size"), 0.8)
 
 
-def _roomiest(candidates: list[tuple[float, float]]) -> tuple[float, float]:
-    """Die Stelle, die am weitesten von allen vorhandenen Objekten entfernt ist."""
-    def room(c):
-        return min((math.dist(c, (o["position"][0], o["position"][2])) for o in objects.values()), default=99.0)
-    return max(candidates, key=room)
+def _room(c: tuple[float, float], new: dict | None) -> float:
+    """Freier Raum zwischen der Grundfläche an Stelle c und der nächsten anderen (auch einem Tier, das gerade dort läuft)."""
+    r_new = FOOT.get((new or {}).get("size"), 0.9)
+    return min((math.dist(c, _where(o)) - r_new - FOOT.get(o.get("size"), 0.9) for o in objects.values()), default=99.0)
+
+
+def _roomiest(candidates: list[tuple[float, float]], new: dict | None = None) -> tuple[float, float]:
+    """Die Stelle mit dem meisten Platz."""
+    return max(candidates, key=lambda c: _room(c, new))
+
+
+def _nudge(x: float, z: float, new: dict) -> tuple[float, float]:
+    """Ist die gewählte Stelle belegt, ein Stück zur Seite rücken: die nächste Stelle, an der nichts ineinander entsteht."""
+    if _room((x, z), new) >= GAP:
+        return x, z
+    rings = [(x + math.cos(a) * r, z + math.sin(a) * r) for r in (0.8, 1.6, 2.4, 3.2) for a in (i * math.pi / 6 for i in range(12))]
+    for c in rings:  # von innen nach außen: so wenig wie möglich verschieben
+        if _room(c, new) >= GAP:
+            return c
+    return _roomiest(rings, new)
 
 
 def _beside(ax: float, az: float, r: float, o: dict, view: dict) -> tuple[float, float]:
@@ -124,7 +160,7 @@ def _beside(ax: float, az: float, r: float, o: dict, view: dict) -> tuple[float,
     min_cam = max(4.5, _clear(o) * 0.8)
     cam = lambda c: math.hypot(c[0] - view["x"], c[1] - view["z"])  # noqa: E731
     ok = [c for c in cands if cam(c) >= min_cam]
-    return _roomiest(ok) if ok else max(cands, key=cam)
+    return _roomiest(ok, o) if ok else max(cands, key=cam)
 
 
 def _free_spot(view: dict, o: dict) -> tuple[float, float]:
@@ -136,7 +172,7 @@ def _free_spot(view: dict, o: dict) -> tuple[float, float]:
     for _ in range(16):
         ahead = random.uniform(near, near + 3.5)
         cands.append(_view_point(view, ahead, random.choice((-1, 1)) * random.uniform(0.1, 0.3) * ahead))
-    return _roomiest(cands)
+    return _roomiest(cands, o)
 
 
 def placement_order(objs: list[dict]) -> list[dict]:
@@ -215,9 +251,10 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
         else:  # near: seitlich, an der Seite mit mehr Platz; Großes weiter weg, damit es nicht das Bild füllt
             ahead = max(4.5, _clear(o) * 0.8)
             x, z = _roomiest([V(random.uniform(ahead, ahead + 2.5), sd * random.uniform(2.4, 4.5) * ahead / 4.5)
-                              for sd in (-1, 1) for _ in range(4)])
+                              for sd in (-1, 1) for _ in range(4)], o)
     elif anchor:
         ax, ay, az = anchor["position"]
+        ax, az = _where(anchor)  # läuft der Bezug herum, zählt seine jetzige Stelle
         ah = _half(anchor)
         gap = ah + h + 0.5
         a = random.uniform(0, 2 * math.pi)
@@ -251,7 +288,21 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
     else:
         x, z = _free_spot(view, o)
 
+    stacked = anchor and anchor != "viewer" and (relation in ("on", "above") or (relation == "under" and not ay - ah < 0.6))
+    if not orbit and not stacked:
+        x, z = _nudge(x, z, o)
     return [round(x, 2), round(y, 2), round(z, 2)], orbit, stands_on
+
+
+def set_behavior(b: dict, placed: dict[str, dict]) -> dict | None:
+    """Jagen, folgen, fliehen: verknüpft zwei Objekte (oder ein Objekt mit "ich"). Gibt das handelnde Objekt zurück."""
+    actor = _find_anchor(b.get("actor"), placed)
+    target = _find_anchor(b.get("target"), placed)
+    if not isinstance(actor, dict) or not target or target is actor:
+        return None
+    actor["behavior"] = {"kind": b["kind"], "target_id": "viewer" if target == "viewer" else target["id"]}
+    actor["expires"] = max(actor["expires"], time.time() + LIFE[0])  # wer gerade handelt, bleibt noch eine Weile
+    return actor
 
 
 def names() -> list[str]:
@@ -274,7 +325,8 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
             a["expires"] = max(a["expires"], time.time() + LIFE[0])
             if obj.get("relation") and not stands_on:
                 anchor_id = a["id"]
-                offset = [round(position[i] - a["position"][i], 2) for i in range(3)]
+                ax, az = _where(a)  # relativ zur jetzigen Stelle des Bezugs, so wie er beim Platzieren genommen wurde
+                offset = [round(position[0] - ax, 2), round(position[1] - a["position"][1], 2), round(position[2] - az, 2)]
     entry = {
         "id": oid,
         "name": obj["name"],
@@ -301,6 +353,7 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
         "expires": time.time() + random.uniform(*LIFE),
         "sound": obj.get("sound"),
         "sound_url": None,
+        "behavior": None,
     }
     objects[oid] = entry
     placed[obj["name"].strip().lower()] = entry
@@ -338,6 +391,7 @@ def reset() -> None:
     """Zurück zum Ausgangspunkt: leerer Traumraum wie direkt nach dem Start (Taste R im Testmodus)."""
     global last_dream, epoch
     objects.clear()
+    live.clear()
     scene.clear()
     scene.update(DEFAULT_SCENE)
     mood.clear()

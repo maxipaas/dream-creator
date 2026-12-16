@@ -180,7 +180,12 @@ setInterval(() => {
   if (ws?.readyState === WebSocket.OPEN) {
     const p = world.camera.position;
     const d = world.camera.getWorldDirection(camDir);
-    ws.send(JSON.stringify({ type: "camera", x: +p.x.toFixed(2), z: +p.z.toFixed(2), fx: +d.x.toFixed(3), fz: +d.z.toFixed(3) }));
+    // dazu, wo die bewegten Objekte gerade sind: Neues soll nicht in einem herumlaufenden Tier entstehen
+    const live = {};
+    for (const [id, o] of objects) {
+      if (!o.dying && (o.roam || o.orbit)) live[id] = [+o.group.position.x.toFixed(1), +o.group.position.z.toFixed(1)];
+    }
+    ws.send(JSON.stringify({ type: "camera", x: +p.x.toFixed(2), z: +p.z.toFixed(2), fx: +d.x.toFixed(3), fz: +d.z.toFixed(3), live }));
   }
 }, 500);
 

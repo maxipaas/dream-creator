@@ -53,6 +53,15 @@ Trenne zwei Ebenen:
    - intensity: 0.0 (kaum spürbar) bis 1.0 (überwältigend).
    - valence -1.0 (bedrückend) bis 1.0 (freudig), arousal 0.0 (ruhig) bis 1.0 (aufgewühlt).
 
+4. behaviors: wie Wesen aufeinander reagieren, nur wenn die Äußerung es sagt, sonst [].
+   - actor: name des Wesens, das handelt (aus dieser Äußerung oder schon in der Welt).
+   - kind: "chase" (jagen, verfolgen, hinterherrennen), "follow" (folgen, begleiten, mitlaufen, hinterherschwimmen),
+     "flee" (fliehen, flüchten, Angst haben vor, ausweichen).
+   - target: name des Ziels (aus dieser Äußerung oder schon in der Welt) oder "ich" ("der Hund folgte mir").
+   - Reagieren mehrere auf dasselbe ("alle Vögel flohen vor dem Wal"), ein Eintrag pro actor.
+   - Auch für Wesen, die schon in der Welt sind: "das Pferd folgte jetzt dem Wal" legt kein neues Objekt an,
+     sondern nur den behavior-Eintrag.
+
 Inhaltsfilter (die Installation steht öffentlich, Kinder können zusehen):
 - Sexuelle Inhalte, Hass, Beleidigungen, Hakenkreuze und andere Hasssymbole, drastische Gewalt gegen Menschen,
   Blut und Verstümmelung, Drogen und reale, namentlich genannte Personen werden NICHT dargestellt.
@@ -70,16 +79,19 @@ Regeln:
   ("der Vogel setzte sich auf das Klavier"), nimm dessen name als anchor und lege es nicht neu als Objekt an.
 
 Beispiel 1: "Im Wald saß eine Eule aus Gold."
-{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","look":"golden owl","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"filtered":false}
+{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","look":"golden owl","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"behaviors":[],"filtered":false}
 
 Beispiel 2: "Ich war traurig."
-{"objects":[],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"sadness","intensity":0.7,"valence":-0.7,"arousal":0.2},"filtered":false}
+{"objects":[],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"sadness","intensity":0.7,"valence":-0.7,"arousal":0.2},"behaviors":[],"filtered":false}
 
 Beispiel 3: "Überall waren Quallen."
-{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","look":"jellyfish","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"filtered":false}
+{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","look":"jellyfish","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"behaviors":[],"filtered":false}
 
-Beispiel 4: "Neben mir stand ein Baum und ein Fuchs lief um ihn herum."
-{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","look":"tree","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"filtered":false}"""
+Beispiel 4: "Ein Fuchs jagte einen Hasen über die Wiese."
+{"objects":[{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":"fox paws on grass, a short fox bark"},{"name":"Hase","prompt":"a brown hare with long ears","look":"hare","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":null}],"scene":{"sky_prompt":"wide meadow","light_color":null,"fog":null,"ground":"grass","weather":null},"mood":{"emotion":"joy","intensity":0.4,"valence":0.3,"arousal":0.6},"behaviors":[{"actor":"Fuchs","kind":"chase","target":"Hase"},{"actor":"Hase","kind":"flee","target":"Fuchs"}],"filtered":false}
+
+Beispiel 5: "Neben mir stand ein Baum und ein Fuchs lief um ihn herum."
+{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","look":"tree","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"behaviors":[],"filtered":false}"""
 
 
 class DreamObject(BaseModel):
@@ -110,10 +122,17 @@ class Mood(BaseModel):
     arousal: float
 
 
+class Behavior(BaseModel):
+    actor: str
+    kind: Literal["chase", "follow", "flee"]
+    target: str
+
+
 class Dream(BaseModel):
     objects: list[DreamObject]
     scene: Scene
     mood: Mood
+    behaviors: list[Behavior]
     filtered: bool
 
 
@@ -121,6 +140,7 @@ EMPTY = Dream(
     objects=[],
     scene=Scene(sky_prompt=None, light_color=None, fog=None, ground=None, weather=None),
     mood=Mood(emotion="neutral", intensity=0.0, valence=0.0, arousal=0.0),
+    behaviors=[],
     filtered=False,
 )
 
@@ -219,7 +239,7 @@ def fallback_parse(text: str) -> dict:
             mood = {"emotion": emotion, "intensity": 0.6, "valence": valence, "arousal": arousal}
             break
     # Ohne Claude gibt es keinen Inhaltsfilter: die Objekte bleiben Partikelschwärme, es wird nichts erzeugt
-    return {"objects": objects, "scene": scene, "mood": mood, "filtered": False, "unchecked": True}
+    return {"objects": objects, "scene": scene, "mood": mood, "behaviors": [], "filtered": False, "unchecked": True}
 
 
 if __name__ == "__main__":

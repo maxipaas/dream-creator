@@ -291,6 +291,8 @@ export class DreamObject {
     this.soundUrl = null;
     this.created = data.created ?? Date.now() / 1000;
     this.voiced = false; // hat sich schon einmal mit seinem Geräusch gemeldet
+    // Jagen, folgen, fliehen (vom Parser, wenn der Traum es sagt): { kind, target_id }
+    this.behavior = data.behavior || null;
 
     // Zielwerte der Stufen, die pro Bild weich angesteuert werden
     this.want = { appear: 1, image: 0, mesh: 0, condense: 0, die: 0 };
@@ -380,6 +382,16 @@ export class DreamObject {
   }
 
   apply(data) {
+    if ("behavior" in data) {
+      this.behavior = data.behavior;
+      // Wer jagt, folgt oder flieht, verlässt seine Kreisbahn oder seinen Platz (die Eule fliegt vom Klavier)
+      if (this.behavior && this.#bodyMotion()) {
+        if (!WANDER[this.motion]) this.motion = this.#bodyMotion(); // die sitzende Eule fliegt los
+        this.orbit = null;
+        this.orbitAnchor = null;
+        this.standsOn = null;
+      }
+    }
     if (data.image_url && !this.imageUrl) {
       this.imageUrl = data.image_url;
       this.#takeImage(data.image_url).catch((e) => console.warn("Bild nicht lesbar", e));
@@ -771,11 +783,12 @@ export class DreamObject {
           const clear = CAM_CLEAR + this.size * 0.5;
           if (cd > 0.001 && cd < clear) { target.x = cam.x + (cx / cd) * clear; target.z = cam.z + (cz / cd) * clear; }
         }
+        if (this.orbit) this.#dodge(dt, target);
       }
       if (this.motion === "spin") yawWant = this.yaw + dt * 0.5;
     }
 
-    const groundish = this.placement === "ground" || this.standsOn;
+    const groundish = (this.placement === "ground" && this.motion !== "fly") || this.standsOn;
     if (groundish) {
       target.y = this.#baseY(target);
     }
@@ -798,12 +811,54 @@ export class DreamObject {
     this.#body(dt);
   }
 
+  // Liegen sich zwei Körper im Weg (gleiche Höhe, zu nah)? Gibt die Überlappung 0..1 zurück
+  #overlap(o, away, padStill, padMove) {
+    if (o === this || o.dying || !o.group) return 0;
+    const still = !o.roam && !o.orbit;
+    const dy = o.group.position.y - this.group.position.y;
+    if (Math.abs(dy) > this.#halfY() + o.#halfY() + 0.4) return 0; // drüber oder drunter: kein Hindernis
+    const d = away.length();
+    const min = (this.size + o.size) * (still ? 0.6 : 0.5) + (still ? padStill : padMove);
+    return d > 0.001 && d < min ? 1 - d / min : 0;
+  }
+
+  // Kreisbahn: anderen sanft ausweichen, ohne die Bahn zu verlassen. Am Boden nach außen oder innen,
+  // in der Luft zusätzlich etwas nach oben oder unten; die Ausweichbewegung baut sich weich auf und ab.
+  #dodge(dt, target) {
+    const want = (this._dodgeWant ??= new THREE.Vector3()).set(0, 0, 0);
+    const dodge = (this._dodge ??= new THREE.Vector3());
+    const away = (this._away ??= new THREE.Vector3());
+    const ground = this.placement === "ground";
+    for (const o of DreamObject.all()) {
+      if (o.id === this.orbitAnchor) continue; // um den Anker herum ist die Bahn schon richtig
+      away.subVectors(target, o.group?.position ?? target).setY(0);
+      const k = this.#overlap(o, away, 1.0, 0.6);
+      if (!k) continue;
+      const d = away.length(), push = (this.size + o.size) * 0.5 * k;
+      want.x += (away.x / d) * push;
+      want.z += (away.z / d) * push;
+      if (!ground) want.y += (this.group.position.y >= o.group.position.y ? 1 : -1) * push * 0.6;
+    }
+    dodge.lerp(want, 1 - Math.exp(-dt * 1.5));
+    target.add(dodge);
+    if (!ground) target.y = Math.max(this.#halfY() + 0.3, target.y);
+  }
+
   // Die echte Bewegung für den Shader: Tempo, Kurve, Schritt- und Flügelphase
   #body(dt) {
     if (dt <= 0) return;
     const u = this.u, p = this.group.position;
     const last = (this._lastPos ??= p.clone());
     const v = Math.hypot(p.x - last.x, p.z - last.z) / dt;
+    (this.velXZ ??= { x: 0, z: 0 });
+    this.velXZ.x += ((p.x - last.x) / dt - this.velXZ.x) * Math.min(1, dt * 3);
+    this.velXZ.z += ((p.z - last.z) / dt - this.velXZ.z) * Math.min(1, dt * 3);
+    // Spur der letzten Meter: Herdentiere laufen darin hinterher
+    const tr = (this.trail ??= []), tl = tr[tr.length - 1];
+    if (!tl || Math.hypot(p.x - tl.x, p.z - tl.z) > 0.25) {
+      tr.push({ x: p.x, z: p.z });
+      if (tr.length > 80) tr.shift();
+    }
     last.copy(p);
     const lastYaw = this._lastYaw ?? this.yaw;
     const turnRate = (this.yaw - lastYaw) / dt;
@@ -845,15 +900,21 @@ export class DreamObject {
 
   // Frei im Raum unterwegs: alles, was läuft, schwimmt, fliegt oder treibt, solange es nicht kreist oder auf etwas steht
   #roams() {
-    return WANDER[this.motion] && !this.orbit && !this.standsOn;
+    return (WANDER[this.motion] || (this.behavior && this.#bodyMotion())) && !this.orbit && !this.standsOn;
+  }
+
+  // Wie sich dieses Wesen fortbewegt, wenn es handeln soll, aber bisher stillstand
+  #bodyMotion() {
+    return { quadruped: "walk", humanoid: "walk", bird: "fly", aquatic: "swim" }[this.body] ?? null;
   }
 
   // Ruhiges Wandern von Ziel zu Ziel mit weichen Kurven. Weicht anderen Objekten aus und bleibt im Raum.
   // Läufer und Schwimmer halten an Zielen manchmal inne und wenden sich dem Publikum zu.
   // Schreibt die Stelle in out und gibt die gewünschte Drehung zurück (oder undefined: Drehung bleibt).
   #wander(dt, t, out) {
-    const m = WANDER[this.motion];
-    const speed = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace; // Große etwas schneller, aber nie hastig
+    const m = WANDER[this.motion] ?? WANDER[this.#bodyMotion()];
+    const base = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace; // Große etwas schneller, aber nie hastig
+    let speed = base;
     const w = (this.roam ??= {
       pos: this.group.position.clone(), vel: new THREE.Vector3(), goal: new THREE.Vector3(),
       want: new THREE.Vector3(), away: new THREE.Vector3(), pauseUntil: 0, look: 0, heading: null, bank: 0,
@@ -862,8 +923,29 @@ export class DreamObject {
     if (w.goal.lengthSq() === 0) this.#pickGoal(w, m);
 
     const pos = w.pos, want = w.want.set(0, 0, 0);
+    // Reaktionen auf andere (jagen, folgen, fliehen, Schwarm, Neugier): ein Leitpunkt ersetzt das eigene Ziel,
+    // Fliehen schiebt zusätzlich weg, und in Aufregung wird es schneller und wendiger
+    const soc = this.#social(w, t, base, pos);
+    w.soc = soc; // zum Nachsehen im Debug
+    speed = base * soc.boost;
+    if (soc.calm === false) w.pauseUntil = Math.min(w.pauseUntil, t); // wer flieht oder jagt, posiert nicht
+    if (soc.look !== null && t >= w.pauseUntil) { w.pauseUntil = t + 2.5; w.look = soc.look; } // Neugier: kurz hinschauen
     const pausing = t < w.pauseUntil;
-    if (!pausing) {
+    if (soc.lead && !pausing) {
+      const dx = soc.lead.x - pos.x, dz = soc.lead.z - pos.z, dist = Math.hypot(dx, dz);
+      if (soc.align !== null && dist < 3) {
+        // in der Formation angekommen: mitlaufen wie das Vorbild, nur leicht zur eigenen Lücke korrigieren,
+        // statt um den Punkt zu kreisen
+        const s2 = soc.alignSpeed;
+        want.set(Math.sin(soc.align) * s2 + dx * 0.12, 0, Math.cos(soc.align) * s2 + dz * 0.12);
+      } else {
+        // am Leitpunkt sanft ankommen, sonst mit dem gewünschten Tempo hin
+        const v = speed * Math.min(1, dist / (soc.arrive ?? 2.5));
+        if (dist > 0.05) want.set((dx / dist) * v, 0, (dz / dist) * v);
+      }
+      w.goal.x = soc.lead.x; w.goal.z = soc.lead.z;
+      w.best = Infinity;
+    } else if (!pausing) {
       const dx = w.goal.x - pos.x, dz = w.goal.z - pos.z, dist = Math.hypot(dx, dz);
       // Kommt es dem Ziel nicht mehr näher (umkreist es, weil der Wendekreis zu groß ist)? Dann ein neues Ziel
       if (dist < (w.best ?? Infinity) - 0.5) { w.best = dist; w.bestAt = t; }
@@ -886,14 +968,17 @@ export class DreamObject {
       }
     }
 
+    if (soc.push) want.add(soc.push);
+
     // anderen ausweichen
     for (const o of DreamObject.all()) {
       if (o === this || o.dying) continue;
       const away = w.away.subVectors(pos, o.group.position).setY(0);
-      // Stehendes (Baum, Haus) großzügig umgehen; anderen Wandernden reicht etwas Platz
-      const still = !o.roam;
-      const d = away.length(), min = (this.size + o.size) * (still ? 0.6 : 0.5) + (still ? 1.4 : 0.9);
-      if (d > 0.001 && d < min) want.addScaledVector(away, (speed * (still ? 2.5 : 1.6) * (1 - d / min)) / d);
+      // Stehendes (Baum, Haus) großzügig umgehen; anderen Bewegten reicht etwas Platz.
+      // Was deutlich höher oder tiefer ist (die Eule über dem Pferd), ist kein Hindernis.
+      const still = !o.roam && !o.orbit;
+      const k = this.#overlap(o, away, 1.4, 0.9);
+      if (k) want.addScaledVector(away, (speed * (still ? 2.5 : 1.6) * k) / away.length());
     }
     // im Raum bleiben, weg von der Kamerabahn
     const radial = Math.hypot(pos.x, pos.z), limit = ROAM - this.size * 0.5;
@@ -915,7 +1000,8 @@ export class DreamObject {
       const wl = Math.hypot(want.x, want.z);
       const goalDir = pausing ? w.look : wl > speed * 0.05 ? Math.atan2(want.x, want.z) : w.dir;
       const diff = wrapAngle(goalDir - w.dir);
-      const turn = Math.max(-m.turn * dt, Math.min(m.turn * dt, diff));
+      const turnMax = m.turn * soc.agile * dt;
+      const turn = Math.max(-turnMax, Math.min(turnMax, diff));
       w.dir = wrapAngle(w.dir + turn);
       w.bank += (Math.max(-0.35, Math.min(0.35, (-turn / Math.max(dt, 1e-3)) * 0.9)) - w.bank) * Math.min(1, dt * 1.5);
       const desired = pausing ? 0 : Math.min(wl, speed * 1.3) * (0.25 + 0.75 * Math.max(0, Math.cos(diff)));
@@ -942,9 +1028,146 @@ export class DreamObject {
     return w.dir - fwd;
   }
 
+  // Wie reagiert dieses Wesen gerade auf andere? Ausdrücklich (der Traum sagt "jagte", "folgte", "floh")
+  // oder von selbst: kleine Tiere weichen großen, bewegten Dingen aus, Gleiche ziehen gemeinsam,
+  // und Neues in der Nähe wird kurz angeschaut. Alles traumhaft langsam: Jäger holen nie ein.
+  // Ergebnis: lead (Leitpunkt statt eigenem Ziel), push (zusätzlich weg), boost (Tempo), agile (Wendigkeit),
+  // look (kurz hinschauen), calm (false: nicht innehalten).
+  #social(w, t, speed, pos) {
+    const r = { lead: null, push: null, boost: 1, agile: 1, look: null, calm: true, arrive: 2.5, align: null, alignSpeed: 0 };
+    const animal = this.body !== "object" && this.body !== "plant";
+    const cam = this.camera.position;
+    const alive = (o) => o && !o.dying && o.group;
+    const posOf = (id) => {
+      if (id === "viewer") return { x: cam.x, z: cam.z, vx: 0, vz: 0, size: 1.6, viewer: true };
+      const o = this.lookup(id);
+      if (!alive(o)) return null;
+      return { x: o.group.position.x, z: o.group.position.z, vx: o.velXZ?.x ?? 0, vz: o.velXZ?.z ?? 0, size: o.size };
+    };
+
+    // 1. Was der Traum ausdrücklich sagt
+    const b = this.behavior;
+    const tg = b && posOf(b.target_id);
+    if (b && !tg) this.behavior = null; // Ziel ist vergangen
+    if (tg) {
+      const dx = tg.x - pos.x, dz = tg.z - pos.z, d = Math.hypot(dx, dz) || 0.001;
+      const gap = (this.size + tg.size) * 0.5 + 1.0;
+      if (b.kind === "follow") {
+        // dicht hinter dem Ziel her; bei "mir" an der Seite der Kamera, ein Stück in die Welt hinein
+        let fx, fz;
+        if (tg.viewer) {
+          const cd = Math.hypot(cam.x, cam.z) || 1, ix = -cam.x / cd, iz = -cam.z / cd;
+          fx = cam.x + ix * (CAM_CLEAR + 3) - iz * 2.5;
+          fz = cam.z + iz * (CAM_CLEAR + 3) + ix * 2.5;
+        } else {
+          const ts = Math.hypot(tg.vx, tg.vz);
+          const hx = ts > 0.05 ? tg.vx / ts : -dx / d, hz = ts > 0.05 ? tg.vz / ts : -dz / d;
+          fx = tg.x - hx * gap; fz = tg.z - hz * gap;
+          if (ts > 0.05) { r.align = Math.atan2(hx, hz); r.alignSpeed = ts; }
+        }
+        r.lead = { x: fx, z: fz };
+        r.boost = Math.min(1.6, Math.max(0.8, Math.hypot(fx - pos.x, fz - pos.z) / 3));
+        r.arrive = 2;
+        r.calm = false;
+      } else if (b.kind === "chase") {
+        // in Schüben: ein paar Sekunden hinterher, dann verschnaufen; kommt nie ganz heran
+        const c = (w.chase ??= { on: true, until: t + 8 + Math.random() * 3 });
+        if (t > c.until) { c.on = !c.on; c.until = t + (c.on ? 7 + Math.random() * 4 : 4 + Math.random() * 3); }
+        if (c.on) {
+          const lead = 1.2;
+          r.lead = { x: tg.x + tg.vx * lead, z: tg.z + tg.vz * lead };
+          r.boost = d > gap + 1 ? 1.55 : 1.0;
+          r.arrive = gap;
+          r.agile = 1.5;
+          r.calm = false;
+          if (d < gap) { c.on = false; c.until = t + 4 + Math.random() * 2; } // gerade nicht erwischt
+        }
+      } else if (b.kind === "flee") {
+        const range = (tg.viewer ? CAM_CLEAR + 5 : 5) + (this.size + tg.size) * 0.5;
+        if (d < range) {
+          const k = 1 - d / range;
+          r.push = new THREE.Vector3((-dx / d) * speed * 2.2 * k, 0, (-dz / d) * speed * 2.2 * k);
+          r.boost = 1 + 0.6 * k;
+          r.agile = 1.6;
+          r.calm = false;
+          w.stopHere = false;
+        }
+      }
+      if (r.lead || r.push) return r;
+    }
+    if (!animal) return r;
+
+    // 2. Von selbst: großen, bewegten Dingen ausweichen (Vögel dem Wal, der Fisch dem Pferd)
+    for (const o of DreamObject.all()) {
+      if (o === this || !alive(o) || o.meshTime === null || o.size < this.size * 2) continue; // nur deutlich Größeren
+      const moving = o.roam || o.orbit || Math.hypot(o.velXZ?.x ?? 0, o.velXZ?.z ?? 0) > 0.1;
+      if (!moving) continue;
+      const dx = o.group.position.x - pos.x, dz = o.group.position.z - pos.z, d = Math.hypot(dx, dz) || 0.001;
+      const dy = o.group.position.y - this.group.position.y; // ein Wal hoch über der Wiese stört die Pferde nicht
+      const range = 2.5 + (this.size + o.size) * 0.6;
+      if (Math.abs(dy) > (this.size + o.size) * 0.5 + 1) continue;
+      if (d < range) {
+        const k = 1 - d / range;
+        (r.push ??= new THREE.Vector3()).add(new THREE.Vector3((-dx / d) * speed * 2 * k, 0, (-dz / d) * speed * 2 * k));
+        r.boost = Math.max(r.boost, 1 + 0.35 * k);
+        r.agile = 1.3;
+        if (k > 0.3) { r.calm = false; w.stopHere = false; }
+      }
+    }
+
+    // 3. Von selbst: Gleiche ziehen zusammen; das älteste führt, die anderen folgen versetzt dahinter
+    // (Ausweichen wirkt dabei weiter, die Herde bleibt trotzdem beisammen)
+    {
+      const kin = [...DreamObject.all()].filter((o) => alive(o) && o.roam && o.kind === this.kind && o.motion === this.motion && !o.behavior);
+      if (kin.length > 1) {
+        kin.sort((a, b2) => a.created - b2.created || (a.id < b2.id ? -1 : 1));
+        const i = kin.indexOf(this);
+        if (i > 0) {
+          const lead = kin[0], lp = lead.group.position, ls = Math.hypot(lead.velXZ?.x ?? 0, lead.velXZ?.z ?? 0);
+          const hd = lead.roam?.dir ?? Math.atan2(lead.velXZ?.x ?? 0, lead.velXZ?.z ?? 1);
+          const back = (this.size + lead.size) * 0.5 + 0.8 + Math.floor((i - 1) / 2) * (this.size + 0.8);
+          const side = (i % 2 ? 1 : -1) * (this.size * 0.6 + 0.6);
+          // den Platz in der Spur des Leittiers suchen, "back" Meter den Weg zurück; dort auch dessen Richtung
+          const trail = lead.trail ?? [];
+          let px = lp.x, pz = lp.z, hx = Math.sin(hd), hz = Math.cos(hd), need = back;
+          for (let j = trail.length - 1; j >= 0 && need > 0; j--) {
+            const sx = px - trail[j].x, sz = pz - trail[j].z, seg = Math.hypot(sx, sz);
+            if (seg < 0.01) continue;
+            hx = sx / seg; hz = sz / seg;
+            const step = Math.min(seg, need);
+            px -= hx * step; pz -= hz * step; need -= step;
+          }
+          if (need > 0) { px -= hx * need; pz -= hz * need; } // Spur noch zu kurz: gerade nach hinten
+          r.lead = { x: px - hz * side, z: pz + hx * side };
+          r.boost = Math.min(1.4, Math.max(0.7, Math.hypot(r.lead.x - pos.x, r.lead.z - pos.z) / 3 + ls * 0.5));
+          r.arrive = 2;
+          r.align = Math.atan2(hx, hz);
+          r.alignSpeed = ls;
+          r.calm = false;
+          // hält die Führung inne, bleiben alle stehen, wo sie sind (statt eigene Wege zu gehen)
+          if (lead.roam && t < lead.roam.pauseUntil) { r.lead = { x: pos.x, z: pos.z }; r.align = null; }
+        }
+      }
+    }
+
+    // 4. Neugier: entsteht etwas Neues in der Nähe, kurz hinschauen (jedes Neue nur einmal)
+    if (r.calm && !r.lead) {
+      for (const o of DreamObject.all()) {
+        if (o === this || !o.fresh || !alive(o)) continue;
+        if ((w.seen ??= new Set()).has(o.id)) continue;
+        const dx = o.group.position.x - pos.x, dz = o.group.position.z - pos.z;
+        if (Math.hypot(dx, dz) > 9) continue;
+        w.seen.add(o.id);
+        if (Math.random() < 0.7) r.look = Math.atan2(dx, dz);
+        break;
+      }
+    }
+    return r;
+  }
+
   // Nächstes Ziel: einige Meter entfernt, wo noch Platz ist, und möglichst in Laufrichtung,
   // damit Tiere in Bögen weiterziehen statt ständig umzukehren. anyDir: festgefahren, jede Richtung ist recht.
-  #pickGoal(w, m = WANDER[this.motion], anyDir = false) {
+  #pickGoal(w, m = WANDER[this.motion] ?? WANDER[this.#bodyMotion()], anyDir = false) {
     const limit = ROAM - this.size * 0.5;
     const others = DreamObject.all();
     const cam = this.camera.position;

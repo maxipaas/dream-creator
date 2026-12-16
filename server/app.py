@@ -78,6 +78,13 @@ async def handle_utterance(text: str, voice: dict | None = None) -> None:
             if entry.get("sound") and generator.SOUND:
                 asyncio.create_task(make_sound(entry["id"], entry["sound"], entry.get("look")))
 
+    # Wer jagt, folgt oder flieht vor wem; auch zwischen Wesen, die schon vorher in der Welt waren
+    for b in dream.get("behaviors") or []:
+        actor = world.set_behavior(b, placed)
+        if actor:
+            log(f"Verhalten: {actor['name']} {b['kind']} {b['target']}")
+            await broadcast({"type": "update", "id": actor["id"], "behavior": actor["behavior"]})
+
 
 async def materialize(oid: str, prompt: str, look: str | None = None) -> None:
     """Stufe 2 (Bild) und Stufe 3 (3D-Modell) für ein Objekt. Schon einmal erzeugte Dinge kommen aus der Bibliothek."""
@@ -236,5 +243,6 @@ async def ws_endpoint(ws: WebSocket):
                 await broadcast(world.snapshot())
             elif msg.get("type") == "camera":
                 world.set_viewer(msg.get("x"), msg.get("z"), msg.get("fx"), msg.get("fz"))
+                world.set_live(msg.get("live"))
     except WebSocketDisconnect:
         clients.discard(ws)
