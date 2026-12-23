@@ -146,13 +146,13 @@ export class Weather {
     return this.layers[kind]?.u.uAmount.value ?? 0;
   }
 
-  update(dt, t, fogDensity) {
+  update(dt, t, fogDensity, dreamT = t) {
     const want = { rain: 0, snow: 0, fireflies: 0, ash: 0 };
     if (this.kind === "storm") want.rain = 1;
     else if (want[this.kind] !== undefined) want[this.kind] = 1;
     for (const [kind, { pts, u }] of Object.entries(this.layers)) {
       u.uAmount.value += (want[kind] - u.uAmount.value) * (1 - Math.exp(-dt * 0.35));
-      u.uTime.value = t;
+      u.uTime.value = dreamT;
       u.uFogDensity.value = fogDensity;
       pts.visible = u.uAmount.value > 0.01;
     }

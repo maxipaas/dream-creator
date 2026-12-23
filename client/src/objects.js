@@ -9,6 +9,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshSurfaceSampler } from "three/addons/math/MeshSurfaceSampler.js";
 import { palette } from "./palette.js";
 import { VOICE } from "./listen.js";
+import { TAKES, soft, weightless } from "./rules.js";
 
 const COUNT = 14000;
 const SIZES = { small: 0.9, medium: 1.6, large: 2.6, huge: 4.0 };
@@ -300,6 +301,7 @@ export class DreamObject {
     const anchor = data.anchor_id && lookup(data.anchor_id);
     if (anchor && !anchor.dying && data.offset) {
       this.home.copy(anchor.group.position).add(new THREE.Vector3(...data.offset));
+      this.home.y -= anchor.raised();
       if (this.orbit) this.orbit.center.set(anchor.group.position.x, this.orbit.center.y, anchor.group.position.z);
     }
     this.orbitAnchor = data.relation === "around" ? data.anchor_id || null : null;
@@ -312,6 +314,12 @@ export class DreamObject {
     this.meshTime = null;
     this.yaw = 0;
     this.seed = Math.random() * 100;
+    this.late = Math.random(); // wann es abhebt, wenn alles schwebt
+    this.floating = false; // schwebt einzeln ("das Klavier schwebte")
+    this.aloft = from?.aloft ?? 0; // wie weit es dafür schon abgehoben hat, 0..1
+    this.lift = 0; // so weit hebt die Schwerelosigkeit es gerade an
+    this.lean = 0;
+    this.now = 0;
     this.dying = false;
     this.emotion = data.emotion;
     this.soundUrl = null;
@@ -531,6 +539,7 @@ export class DreamObject {
         this.standsOn = null;
       }
     }
+    if ("floating" in data) this.floating = !!data.floating;
     if ("fading" in data) {
       this.fading = data.fading; // { at, left }: verblasst über die nächsten left Sekunden; null: wieder erinnert
       if (this.fading) this.u.uFade.value = Math.max(this.u.uFade.value, this.fading.at);
@@ -617,7 +626,7 @@ export class DreamObject {
       this.#prepareSolid(solid, meshes);
       this.want.mesh = 1;
       this.meshTime = this.u.uTime.value;
-      this.meshReadyAt = this.u.uTime.value + 6; // erst die Partikel auf der Oberfläche ankommen lassen
+      this.meshReadyAt = this.now + 6; // erst die Partikel auf der Oberfläche ankommen lassen
     }, undefined, (e) => console.warn("Modell nicht ladbar", e));
   }
 
@@ -784,10 +793,12 @@ export class DreamObject {
   }
 
   // Gibt false zurück, sobald das Objekt vollständig verschwunden ist
-  update(dt, t, fogDensity) {
+  // dream: Traumzeit für alle Bewegungen; dt und t bleiben die echte Zeit für Entstehen, Festwerden und Vergessen
+  update(dt, t, fogDensity, dream = { dt, t }) {
     const u = this.u;
     const ease = (cur, want, speed) => cur + (want - cur) * (1 - Math.exp(-dt * speed));
-    u.uTime.value = t;
+    this.now = t;
+    u.uTime.value = dream.t;
     u.uFogDensity.value = fogDensity;
 
     // Gelegentliches Verdichten zum festen Modell, sobald die Partikel auf der Oberfläche liegen
@@ -828,7 +839,8 @@ export class DreamObject {
       }
     }
 
-    this.#place(dt, t);
+    this.aloft = Math.max(0, Math.min(1, this.aloft + (this.floating ? dt : -dt) / TAKES));
+    this.#place(dream.dt, dream.t);
 
     if (this.dying && u.uDie.value > 0.98) {
       this.dispose();
@@ -908,6 +920,31 @@ export class DreamObject {
     }
   }
 
+  // Um so viel steht es gerade höher als sonst, auch durch das, worauf es steht
+  raised() {
+    const under = this.standsOn && this.lookup(this.standsOn);
+    return this.lift + (under && !under.dying ? under.raised() : 0);
+  }
+
+  // Wie schwerelos es gerade ist, 0..1: weil alles schwebt oder nur es selbst
+  #weightless() {
+    return Math.max(soft(this.aloft), this.standsOn ? 0 : weightless(this.late));
+  }
+
+  // "Alles schwebte": hebt ab, treibt ein wenig und neigt sich langsam. Was auf etwas steht, wird mitgetragen.
+  #float(dt, t, target) {
+    const w = this.#weightless() * this.u.uAppear.value ** 2;
+    this.lift = w * (1.2 + (this.placement === "ground" ? 0.7 * this.late : 0) + 0.25 * Math.sin(t * 0.3 + this.seed));
+    target.y += this.lift;
+    const carries = [...DreamObject.all()].some((o) => o.standsOn === this.id);
+    const lean = this.standsOn || carries ? 0 : w * 0.16 * Math.sin(t * 0.17 + this.seed * 1.7);
+    this.lean += (lean - this.lean) * (1 - Math.exp(-dt * 0.8));
+    if (this.roam || this.orbit || this.standsOn || this.motion === "spin") return;
+    target.x += w * 0.3 * Math.sin(t * 0.13 + this.seed);
+    target.z += w * 0.3 * Math.sin(t * 0.11 + this.seed * 2.3);
+    if (this.meshTime !== null) this.yaw += dt * w * (this.late < 0.5 ? 0.06 : -0.06);
+  }
+
   // Bewegung durch den Raum. Vor dem 3D-Modell steht die Erscheinung an ihrem Platz und schaut zum Publikum;
   // danach geht sie über einige Sekunden weich in ihre Bahn über, ohne Sprung und ohne plötzliches Drehen.
   #place(dt, t) {
@@ -923,7 +960,7 @@ export class DreamObject {
       yawWant = Math.atan2(this.camera.position.x - p.x, this.camera.position.z - p.z);
       if (this.meshTime !== null) {
         // fallen: sinkt durch den Raum und taucht oben wieder auf
-        this.home.y -= dt * 0.25;
+        this.home.y -= dt * 0.25 * (1 - this.#weightless()); // schwebt alles, fällt auch nichts mehr
         if (this.home.y < -1) this.home.y = 9;
         target.y = this.home.y;
       }
@@ -950,6 +987,7 @@ export class DreamObject {
     if (groundish) {
       target.y = this.#baseY(target);
     }
+    this.#float(dt, t, target);
 
     // hält es vor einer Verwandlung inne, bleibt auch der Körper stehen, nicht nur die Beine
     const k = (1 - Math.exp(-dt * (0.6 + ramp * 3.5))) * (this.next ? this.u.uLive.value : 1);
@@ -969,6 +1007,7 @@ export class DreamObject {
     if (this.motion !== "fly" || ramp === 0) g.rotation.z = 0;
     else if (this.roam) g.rotation.z = this.roam.bank * ramp; // in die Kurve legen
     else g.rotation.z = Math.sin(t * 0.4 + this.seed) * 0.15 * ramp;
+    g.rotation.z += this.lean;
     this.#body(dt);
   }
 
@@ -1074,10 +1113,10 @@ export class DreamObject {
   // Schreibt die Stelle in out und gibt die gewünschte Drehung zurück (oder undefined: Drehung bleibt).
   #wander(dt, t, out) {
     const m = WANDER[this.motion] ?? WANDER[this.#bodyMotion()];
-    const base = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace * (1 - 0.5 * this.u.uFade.value); // Große etwas schneller, aber nie hastig
+    const base = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace * (1 - 0.5 * this.u.uFade.value) * (1 - 0.5 * this.#weightless()); // Große etwas schneller, aber nie hastig
     let speed = base;
     const w = (this.roam ??= {
-      pos: this.group.position.clone(), vel: new THREE.Vector3(), goal: new THREE.Vector3(),
+      pos: this.group.position.clone().setY(this.group.position.y - this.lift), vel: new THREE.Vector3(), goal: new THREE.Vector3(),
       want: new THREE.Vector3(), away: new THREE.Vector3(), pauseUntil: 0, look: 0, heading: null, bank: 0,
       stopHere: false, stuck: 0,
     });

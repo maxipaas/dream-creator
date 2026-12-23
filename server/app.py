@@ -62,6 +62,10 @@ async def handle_utterance(text: str, voice: dict | None = None) -> None:
     await broadcast({"type": "scene", "scene": world.scene, "mood": world.mood})
     if sky_changed and generator.enabled():
         asyncio.create_task(make_sky(world.scene["sky_prompt"]))
+    if world.set_rule(dream.get("rule")):
+        await tell_rule()
+    if dream.get("rule") == "normal":
+        await tell_floating(world.landed(everything=True))
 
     if voice:
         for obj in dream["objects"]:
@@ -84,6 +88,7 @@ async def handle_utterance(text: str, voice: dict | None = None) -> None:
         generate(entry, dream)
 
     await behave(behaviors, placed)
+    await tell_floating([o for f in dream.get("lifts") or [] if (o := world.lift(f["name"], f["up"], placed))])
     world.mention(text, {o["name"].strip().lower() for o in dream["objects"]})
     await tell_fading()  # was gerade verblasste und wieder erwähnt wurde, kommt sofort zurück
     if later:
@@ -255,12 +260,26 @@ async def tell_fading() -> None:
         await broadcast({"type": "update", "id": o["id"], "fading": o["fading"]})
 
 
+async def tell_rule() -> None:
+    log(f"Traumregel: {world.rule['kind'] or 'keine'}")
+    await broadcast({"type": "rule", "kind": world.rule["kind"]})
+
+
+async def tell_floating(changed: list[dict]) -> None:
+    for o in changed:
+        log(f"{o['name']} {'schwebt' if o['floating'] else 'sinkt wieder'}")
+        await broadcast({"type": "update", "id": o["id"], "floating": o["floating"]})
+
+
 async def caretaker() -> None:
     """Vergessen und Heimkehr: alte Objekte zerfallen, nach längerer Stille wird die Welt wieder still und leer."""
     while True:
         await asyncio.sleep(5)
         try:
             await tell_fading()
+            if world.rule_over():
+                await tell_rule()
+            await tell_floating(world.landed())
             for oid in world.forget():
                 await broadcast({"type": "remove", "id": oid, "forgotten": True})
             # die Szene nur alle 10 s ein Stück zurückführen; der Browser blendet weich über

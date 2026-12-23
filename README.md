@@ -66,6 +66,7 @@ Something that was dreamed before does not need to be generated again: a whale t
 - **Living objects without a skeleton:** a vertex shader deforms each model according to its body type and its actual movement. Four-legged animals move their legs in a diagonal gait, birds beat their wings and glide, fish swim with a wave that grows toward the tail, whales beat their fluke up and down, plants sway and jellyfish pulse. Bodies bend into turns, stop moving when they stand still and tremble when the dream is fearful. Anything that walks gets legs, so a walking piano really walks.
 - **Creatures react to each other:** when the dream says so, they chase, follow or flee ("a fox chased a hare", "the horse followed me"), also between things that were already there. Without being told, small animals keep clear of much larger moving things at their height, animals of the same kind walk together in the leader's trail, and something new appearing nearby gets a curious look. Chasers come in bursts and never catch up.
 - **Transformations:** *"the horse turned into a whale"* makes the horse pause, and then its own particles drift into the shape of the whale. Things can also change their material or size, or dissolve into water or fog. Whatever sat on them, chased them or followed them keeps doing so. A mere comparison ("the tree looked like a person") changes nothing.
+- **Dream rules:** *"everything floated"* takes the weight off the whole world: horses, pianos and trees lift off, drift and lean slowly. *"Time slowed down"* puts every movement into slow motion, including the ground and the weather. The camera is not affected. A rule fades in softly and lasts about 90 seconds, or until someone says that everything fell back down. Single things can take off too (*"the piano floated"*), along with whatever sits on them.
 - **Environment:** a generated 360° sky panorama, a particle ground (water, grass, sand, snow, stone), fog and light. New places blend with the old ones instead of replacing them.
 - **Weather as particles:** rain, thunderstorms with lightning, snow, fireflies, ash and embers.
 - **Emotions:** nine emotional palettes (fear, joy, sadness, calm, wonder, anger, longing, confusion, neutral) drive particle colors, turbulence, light and music.
@@ -129,7 +130,7 @@ server/
   app.py            FastAPI app, WebSocket, pipeline orchestration, forgetting
   audio.py          microphone, speech detection, local transcription
   voice.py          how something was said: loudness, whispering, pace, melody
-  dream_parser.py   Claude prompt and schema (objects, scene, mood, transformations, content filter)
+  dream_parser.py   Claude prompt and schema (objects, scene, mood, transformations, dream rules, content filter)
   world.py          shared world state, spatial placement, mood blending
   generator.py      fal.ai calls (image, 3D model, sky, sound) with disk cache, cutout
   library.py        reusable models and sounds by look key
@@ -143,6 +144,7 @@ client/
   src/weather.js    rain, snow, fireflies, ash, lightning
   src/audio.js      generative soundscape and spatial sound effects
   src/voices.js     which object is heard when
+  src/rules.js      dream rules: weightlessness and slow motion
   src/palette.js    emotion palettes
 ```
 

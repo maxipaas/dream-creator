@@ -5,6 +5,7 @@ import { DreamObject, events } from "./objects.js";
 import * as audio from "./audio.js";
 import { gap, pick } from "./voices.js";
 import { createEar } from "./listen.js";
+import { setRule, tick } from "./rules.js";
 
 const world = createWorld(document.body, { onFlash: (delay) => audio.thunder(delay) });
 
@@ -126,6 +127,7 @@ function handle(msg) {
       objects.forEach((o, id) => known.has(id) || o.remove(true));
       world.setScene(msg.scene, msg.mood);
       audio.setMood(msg.mood);
+      setRule(msg.rule);
       msg.objects.forEach((o) => (objects.has(o.id) ? objects.get(o.id).apply(o) : addObject(o, true)));
       break;
     }
@@ -146,6 +148,9 @@ function handle(msg) {
     case "scene":
       world.setScene(msg.scene, msg.mood);
       audio.setMood(msg.mood);
+      break;
+    case "rule":
+      setRule(msg.kind);
       break;
     case "object":
       addObject(msg.object);
@@ -175,23 +180,25 @@ function frame(now) {
   timer.update(now);
   const dt = Math.min(timer.getDelta(), 0.1);
   const t = timer.getElapsed();
+  const dream = tick(dt);
   const fog = world.fogDensity();
   const shadows = [];
   let fresh = 0;
   focus.set(0, 0, 0);
   for (let [id, obj] of objects) {
     if (obj.ready()) objects.set(id, (obj = create(obj.next, false, obj)));
-    if (!obj.update(dt, t, fog)) objects.delete(id);
+    if (!obj.update(dt, t, fog, dream)) objects.delete(id);
     else {
       shadows.push(obj.shadow());
       if (obj.fresh) {
         focus.add(obj.group.position);
+        focus.y -= obj.lift; // schwebt es davon, bleibt der Blick ruhig
         fresh++;
       }
     }
   }
   // Die Kamera schaut auf das, was gerade frisch geträumt wird
-  world.update(dt, t, shadows, fresh ? focus.divideScalar(fresh) : null);
+  world.update(dt, t, shadows, fresh ? focus.divideScalar(fresh) : null, dream);
   audio.setWeather({ rain: world.weatherAmount("rain"), ash: world.weatherAmount("ash") });
   audio.listen(world.camera, t);
   voiceTick(t);

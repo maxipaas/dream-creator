@@ -74,6 +74,21 @@ Trenne zwei Ebenen:
      ("ein Wal verwandelte sich in einen Vogel"), stehen Quelle und Ziel beide in objects.
    - Kein Eintrag bei bloßen Vergleichen ("der Baum sah aus wie ein Mensch") oder wenn sich "ich" verwandelt.
 
+6. rule: eine Traumregel, die für ALLE Dinge der Welt zugleich gilt. Nur wenn die Äußerung das ausdrücklich sagt, sonst null.
+   - "float": alles schwebt, nichts hat mehr Gewicht ("alles schwebte", "es gab keine Schwerkraft mehr").
+   - "slow": die Zeit läuft langsamer, alles in Zeitlupe ("die Zeit lief langsamer", "die Zeit blieb fast stehen").
+   - "normal": eine solche Regel endet ("alles fiel wieder herunter", "die Zeit lief wieder normal").
+   - null, wenn nur Einzelnes gemeint ist ("das Klavier schwebte", "die Pferde liefen langsam") oder nur "ich"
+     ("ich schwebte über der Stadt"). "Alles" oder "die Zeit" ist nie ein Objekt.
+
+7. lifts: einzelne Dinge, die SCHON in der Welt sind und jetzt abheben oder wieder herunterkommen, sonst [].
+   - name: der name aus "Schon in der Welt".
+   - up: true, wenn es abhebt oder schwebt ("das Klavier schwebte", "der Baum hob vom Boden ab"), false, wenn es
+     wieder herunterkommt ("das Klavier sank wieder zu Boden").
+   - Lege das Ding dafür nicht neu in objects an. Entsteht es erst mit dieser Äußerung ("ein Haus schwebte vorbei"),
+     kein Eintrag hier, sondern wie immer ein Objekt mit motion "float".
+   - Gilt es für alles zugleich, kein Eintrag, sondern rule.
+
 Inhaltsfilter (die Installation steht öffentlich, Kinder können zusehen):
 - Sexuelle Inhalte, Hass, Beleidigungen, Hakenkreuze und andere Hasssymbole, drastische Gewalt gegen Menschen,
   Blut und Verstümmelung, Drogen und reale, namentlich genannte Personen werden NICHT dargestellt.
@@ -92,22 +107,22 @@ Regeln:
   Einzige Ausnahme: das Ziel einer Verwandlung ist immer ein neues Objekt.
 
 Beispiel 1: "Im Wald saß eine Eule aus Gold."
-{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","look":"golden owl","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"behaviors":[],"transforms":[],"filtered":false}
+{"objects":[{"name":"Eule","prompt":"a golden owl statue, shiny metal","look":"golden owl","size":"small","body":"bird","motion":"still","placement":"air","relation":null,"anchor":null,"sound":"soft owl hooting in a quiet forest"}],"scene":{"sky_prompt":"dense forest","light_color":"#5a7a5a","fog":0.3,"ground":"grass","weather":null},"mood":{"emotion":"wonder","intensity":0.4,"valence":0.2,"arousal":0.2},"behaviors":[],"transforms":[],"rule":null,"lifts":[],"filtered":false}
 
 Beispiel 2: "Ich war traurig."
-{"objects":[],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"sadness","intensity":0.7,"valence":-0.7,"arousal":0.2},"behaviors":[],"transforms":[],"filtered":false}
+{"objects":[],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"sadness","intensity":0.7,"valence":-0.7,"arousal":0.2},"behaviors":[],"transforms":[],"rule":null,"lifts":[],"filtered":false}
 
 Beispiel 3: "Überall waren Quallen."
-{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","look":"jellyfish","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"behaviors":[],"transforms":[],"filtered":false}
+{"objects":[{"name":"Qualle","prompt":"a translucent jellyfish with long tentacles","look":"jellyfish","size":"medium","body":"aquatic","motion":"pulse","placement":"air","relation":null,"anchor":null,"sound":"faint watery shimmer, soft underwater pulse"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.3,"valence":0.1,"arousal":0.3},"behaviors":[],"transforms":[],"rule":null,"lifts":[],"filtered":false}
 
 Beispiel 4: "Ein Fuchs jagte einen Hasen über die Wiese."
-{"objects":[{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":"fox paws on grass, a short fox bark"},{"name":"Hase","prompt":"a brown hare with long ears","look":"hare","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":null}],"scene":{"sky_prompt":"wide meadow","light_color":null,"fog":null,"ground":"grass","weather":null},"mood":{"emotion":"joy","intensity":0.4,"valence":0.3,"arousal":0.6},"behaviors":[{"actor":"Fuchs","kind":"chase","target":"Hase"},{"actor":"Hase","kind":"flee","target":"Fuchs"}],"transforms":[],"filtered":false}
+{"objects":[{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":"fox paws on grass, a short fox bark"},{"name":"Hase","prompt":"a brown hare with long ears","look":"hare","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":null,"anchor":null,"sound":null}],"scene":{"sky_prompt":"wide meadow","light_color":null,"fog":null,"ground":"grass","weather":null},"mood":{"emotion":"joy","intensity":0.4,"valence":0.3,"arousal":0.6},"behaviors":[{"actor":"Fuchs","kind":"chase","target":"Hase"},{"actor":"Hase","kind":"flee","target":"Fuchs"}],"transforms":[],"rule":null,"lifts":[],"filtered":false}
 
 Beispiel 5: "Neben mir stand ein Baum und ein Fuchs lief um ihn herum."
-{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","look":"tree","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"behaviors":[],"transforms":[],"filtered":false}
+{"objects":[{"name":"Baum","prompt":"a tall old oak tree with a wide crown","look":"tree","size":"huge","body":"plant","motion":"sway","placement":"ground","relation":"near","anchor":"ich","sound":"leaves rustling in the wind, creaking branches"},{"name":"Fuchs","prompt":"a red fox with a bushy tail","look":"fox","size":"small","body":"quadruped","motion":"walk","placement":"ground","relation":"around","anchor":"Baum","sound":"fox paws on leaves, a short fox bark"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"calm","intensity":0.3,"valence":0.2,"arousal":0.3},"behaviors":[],"transforms":[],"rule":null,"lifts":[],"filtered":false}
 
 Beispiel 6 (schon in der Welt: Wal): "Plötzlich wurde der Wal zu einem Vogel."
-{"objects":[{"name":"Vogel","prompt":"a large white bird with spread wings","look":"bird","size":"medium","body":"bird","motion":"fly","placement":"high","relation":null,"anchor":null,"sound":"slow wing beats, a distant bird call"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.5,"valence":0.3,"arousal":0.4},"behaviors":[],"transforms":[{"source":"Wal","target":"Vogel"}],"filtered":false}"""
+{"objects":[{"name":"Vogel","prompt":"a large white bird with spread wings","look":"bird","size":"medium","body":"bird","motion":"fly","placement":"high","relation":null,"anchor":null,"sound":"slow wing beats, a distant bird call"}],"scene":{"sky_prompt":null,"light_color":null,"fog":null,"ground":null,"weather":null},"mood":{"emotion":"wonder","intensity":0.5,"valence":0.3,"arousal":0.4},"behaviors":[],"transforms":[{"source":"Wal","target":"Vogel"}],"rule":null,"lifts":[],"filtered":false}"""
 
 
 class DreamObject(BaseModel):
@@ -149,12 +164,19 @@ class Transform(BaseModel):
     target: Optional[str]
 
 
+class Lift(BaseModel):
+    name: str
+    up: bool
+
+
 class Dream(BaseModel):
     objects: list[DreamObject]
     scene: Scene
     mood: Mood
     behaviors: list[Behavior]
     transforms: list[Transform]
+    rule: Optional[Literal["float", "slow", "normal"]]
+    lifts: list[Lift]
     filtered: bool
 
 
@@ -164,6 +186,8 @@ EMPTY = Dream(
     mood=Mood(emotion="neutral", intensity=0.0, valence=0.0, arousal=0.0),
     behaviors=[],
     transforms=[],
+    rule=None,
+    lifts=[],
     filtered=False,
 )
 
@@ -262,7 +286,7 @@ def fallback_parse(text: str) -> dict:
             mood = {"emotion": emotion, "intensity": 0.6, "valence": valence, "arousal": arousal}
             break
     # Ohne Claude gibt es keinen Inhaltsfilter: die Objekte bleiben Partikelschwärme, es wird nichts erzeugt
-    return {"objects": objects, "scene": scene, "mood": mood, "behaviors": [], "transforms": [],
+    return {"objects": objects, "scene": scene, "mood": mood, "behaviors": [], "transforms": [], "rule": None, "lifts": [],
             "filtered": False, "unchecked": True}
 
 

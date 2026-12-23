@@ -16,6 +16,9 @@ FADE = float(os.environ.get("OBJECT_FADE", "60"))
 FADE_AFTER = float(os.environ.get("SILENCE_FADE", "120"))
 RESET_AFTER = float(os.environ.get("SILENCE_RESET", "300"))
 
+# Traumregeln für die ganze Welt ("alles schwebte", "die Zeit lief langsamer") gelten so viele Sekunden
+RULE_TIME = float(os.environ.get("RULE_TIME", "90"))
+
 # Ausgangszustand: leerer, dunkler Traumraum
 DEFAULT_SCENE = {
     "sky_prompt": None,
@@ -29,6 +32,7 @@ DEFAULT_MOOD = {"emotion": "neutral", "intensity": 0.0, "valence": 0.0, "arousal
 scene = dict(DEFAULT_SCENE)
 mood = dict(DEFAULT_MOOD)
 objects: dict[str, dict] = {}
+rule: dict = {"kind": None, "until": 0.0}  # höchstens eine Regel zugleich, eine neue löst die alte ab
 last_dream = time.time()
 epoch = 0  # zählt Resets
 
@@ -73,6 +77,40 @@ def apply_scene(new: dict, new_mood: dict) -> bool:
     mood["valence"] = round(mood["valence"] * 0.5 + new_mood.get("valence", 0) * 0.5, 3)
     mood["arousal"] = round(mood["arousal"] * 0.5 + new_mood.get("arousal", 0) * 0.5, 3)
     return sky_changed
+
+
+def set_rule(kind: str | None) -> bool:
+    """Neue Regel aus einem Satz; "normal" beendet die laufende, None ändert nichts. Gibt zurück, ob etwas zu melden ist."""
+    if kind is None:
+        return False
+    before = rule["kind"]
+    rule.update(kind=None if kind == "normal" else kind, until=time.time() + RULE_TIME)
+    return rule["kind"] != before
+
+
+def lift(name: str, up: bool, placed: dict[str, dict]) -> dict | None:
+    """Lässt ein einzelnes Ding der Welt abheben oder wieder sinken. Gibt es zurück, wenn etwas zu melden ist."""
+    o = find(name, placed)
+    if not o or (not up and not o["floating"]):
+        return None
+    o["floating"] = time.time() + RULE_TIME if up else None
+    return o
+
+
+def landed(everything: bool = False) -> list[dict]:
+    """Einzeln Schwebendes, dessen Zeit um ist (oder alles), sinkt wieder."""
+    out = [o for o in objects.values() if o["floating"] and (everything or o["floating"] < time.time())]
+    for o in out:
+        o["floating"] = None
+    return out
+
+
+def rule_over() -> bool:
+    """Beendet die Regel, wenn ihre Zeit um ist."""
+    if rule["kind"] is None or time.time() < rule["until"]:
+        return False
+    rule["kind"] = None
+    return True
 
 
 # --- Raum ---
@@ -379,6 +417,7 @@ def _entry(obj: dict, obj_mood: dict | None, position: list[float], **links) -> 
         "sound_url": None,
         "behavior": None,
         "fading": None,
+        "floating": None,  # schwebt einzeln ("das Klavier schwebte") bis zu diesem Zeitpunkt
         **links,
     }
 
@@ -408,6 +447,7 @@ def transform(old: dict, obj: dict, obj_mood: dict | None = None, view: dict | N
             x, z = view["x"] + dx / d * need, view["z"] + dz / d * need
         if _half(obj) > _half(old):
             x, z = _nudge(x, z, obj, view, need - 0.1)
+    links["floating"] = old["floating"]
     if old["behavior"] and obj.get("body") in ("quadruped", "humanoid", "bird", "aquatic"):
         links["behavior"] = old["behavior"]
     entry = _entry(obj, obj_mood, [round(x, 2), round(y, 2), round(z, 2)], **links)
@@ -463,7 +503,7 @@ def update_object(oid: str, **fields) -> dict | None:
 
 
 def snapshot() -> dict:
-    return {"type": "snapshot", "scene": scene, "mood": mood, "viewer": viewer, "objects": [{**o, "fading": _fading(o, time.time())} for o in objects.values()]}
+    return {"type": "snapshot", "scene": scene, "mood": mood, "rule": rule["kind"], "viewer": viewer, "objects": [{**o, "fading": _fading(o, time.time())} for o in objects.values()]}
 
 
 
@@ -485,6 +525,7 @@ def reset() -> None:
     scene.update(DEFAULT_SCENE)
     mood.clear()
     mood.update(DEFAULT_MOOD)
+    rule["kind"] = None
     last_dream = time.time()
     epoch += 1  # Träume, die gerade noch zerlegt werden, gehören zur alten Welt und werden verworfen
 

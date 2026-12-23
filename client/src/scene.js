@@ -398,7 +398,8 @@ export function createWorld(container, hooks = {}) {
   const lit = new THREE.Color();
 
   // shadows: Liste [x, z, Radius, Stärke] der Objekte; focus: Stelle des frisch Geträumten oder null
-  function update(dt, t, shadows = [], focus = null) {
+  // dream: Traumzeit (rules.js), in Zeitlupe läuft sie langsamer; die Kamera behält ihr Tempo
+  function update(dt, t, shadows = [], focus = null, dreamTime = { dt, t }) {
     const k = 1 - Math.exp(-dt * 0.6); // weiches Annähern, ca. 5 s bis zum Ziel
     const pal = palette(target.emotion);
     const strength = Math.min(1, target.intensity);
@@ -430,7 +431,7 @@ export function createWorld(container, hooks = {}) {
     gU.uW1.value.set(groundW[3], groundW[4], groundW[5]);
     gU.uLight.value.copy(hemi.color);
     gU.uEmo.value.copy(emoB);
-    gU.uTime.value = t;
+    gU.uTime.value = dreamTime.t;
     gU.uFogDensity.value = scene.fog.density;
 
     // Himmel: gedimmt und getönt; der Nebel legt sich wie ein Schleier davor
@@ -444,7 +445,7 @@ export function createWorld(container, hooks = {}) {
 
     // Staub treibt, schneller bei aufgewühlter Stimmung
     dust.material.color.lerp(tmp.copy(emoB).lerp(hemi.color, 0.3), k);
-    dust.rotation.y += dt * (0.01 + target.arousal * 0.04);
+    dust.rotation.y += dreamTime.dt * (0.01 + target.arousal * 0.04);
 
     // Schatten
     const n = Math.min(MAX_SHADOWS, shadows.length);
@@ -452,7 +453,7 @@ export function createWorld(container, hooks = {}) {
     gU.uShadowCount.value = n;
 
     // Wetter und Blitz: der Blitz hellt Licht, Hintergrund und Leuchten kurz auf
-    const flash = weather.update(dt, t, scene.fog.density);
+    const flash = weather.update(dt, t, scene.fog.density, dreamTime.t);
     hemi.intensity += flash * 5;
     dream.uniforms.uFlash.value = flash;
 
