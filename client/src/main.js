@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { createWorld } from "./scene.js";
 import { DreamObject, events } from "./objects.js";
 import * as audio from "./audio.js";
+import { gap, pick } from "./voices.js";
 import { createEar } from "./listen.js";
 
 const world = createWorld(document.body, { onFlash: (delay) => audio.thunder(delay) });
@@ -10,48 +11,45 @@ const world = createWorld(document.body, { onFlash: (delay) => audio.thunder(del
 // Klang der Objekte: an der Stelle, an der sie gerade sind
 function speak(obj) {
   obj.voiced = true;
-  obj.lastVoice = performance.now() / 1000;
-  audio.voice(obj.group.position, obj.soundUrl).catch((e) => console.warn("Geräusch nicht abspielbar", e));
+  audio.voice(obj, obj.soundUrl).catch((e) => console.warn("Geräusch nicht abspielbar", e));
 }
 events.emit = (name, obj) => {
-  const pos = obj.group.position;
-  if (name === "appear") audio.appear(pos, obj.emotion);
+  if (name === "appear") audio.appear(obj, obj.emotion);
   else if (name === "condense") {
-    audio.condense(pos, obj.emotion, obj.size);
-    // Das erste Festwerden ist der Moment, in dem jemand seinen Traum sieht: dann immer das eigene Geräusch
-    if (obj.soundUrl && !obj.voiced) speak(obj);
-  } else if (name === "dissolve") audio.dissolve(pos);
-  else if (name === "forget") audio.forget(pos);
+    audio.condense(obj, obj.emotion, obj.size);
+  } else if (name === "dissolve") audio.dissolve(obj);
+  else if (name === "forget") audio.forget(obj);
 };
 
-// Gelegentliche Geräusche: immer nur eines, mit 10–15 s Ruhe dazwischen, jedes Objekt höchstens alle 45–75 s,
-// und nur von den
-// VOICES jüngsten Objekten mit Geräusch, die gerade im Bild und nicht zu weit weg sind.
-const VOICES = 8;
-let nextVoiceAt = 20;
+// Geräusche der Objekte. Neues meldet sich, sobald seine Gestalt im Schwarm zu erkennen ist;
+// danach teilen sich alle die Zeit (voices.js), meist im Bild, manchmal neben oder hinter der Kamera.
+const FIRST_GAP = 3; // entsteht mehreres zugleich, melden sie sich nacheinander
+let nextVoiceAt = 0, lastVoiceAt = -99, lastVoice = null;
 const toObj = new THREE.Vector3();
 const camDir = new THREE.Vector3();
 function voiceTick(t) {
+  if (!audio.running()) return;
+  const able = [...objects.values()]
+    .filter((o) => o.soundUrl && !o.dying && !o.next && o.u.uFade.value < 0.5) // Verblasstes schweigt
+    .sort((a, b) => b.created - a.created);
+  const say = (o) => {
+    speak(o);
+    lastVoice = o;
+    lastVoiceAt = t;
+    nextVoiceAt = t + gap(able.length);
+  };
+  const first = able.find((o) => !o.voiced && o.fresh && (o.u.uImage.value > 0.35 || t - o.bornAt > 12));
+  if (first && t - lastVoiceAt > FIRST_GAP) return say(first);
   if (t < nextVoiceAt) return;
-  nextVoiceAt = t + 10 + Math.random() * 5;
-  const voiced = [...objects.values()]
-    .filter((o) => o.soundUrl && !o.dying && o.u.uFade.value < 0.5) // Verblasstes schweigt
-    .sort((a, b) => b.created - a.created)
-    .slice(0, VOICES)
-    // Neue Objekte melden sich zuerst beim Festwerden; nur wenn nach 40 s noch kein Modell kam, auch ohne
-    .filter((o) => o.voiced || Date.now() / 1000 - o.created > 40)
-    // jedes einzelne Objekt höchstens alle 45–75 s, damit sich nichts ständig wiederholt
-    .filter((o) => !o.lastVoice || performance.now() / 1000 - o.lastVoice > (o.voiceGap ??= 45 + Math.random() * 30));
   world.camera.getWorldDirection(camDir);
-  const seen = voiced.filter((o) => {
+  const list = able.filter((o) => o.voiced || !o.fresh).map((o) => {
     toObj.subVectors(o.group.position, world.camera.position);
     const d = toObj.length();
-    return d < 24 && toObj.dot(camDir) / d > 0.5; // grob im Bild
+    const seen = d < 24 && toObj.dot(camDir) / d > 0.5; // grob im Bild
+    return { o, near: seen ? 1 : d < 16 ? 0.4 : 0 };
   });
-  if (!seen.length) return;
-  // Wer noch nie zu hören war (z. B. weil sein 3D-Modell fehlt), kommt zuerst; sonst eher die Jüngeren
-  const fresh = seen.find((o) => !o.voiced);
-  speak(fresh ?? seen[Math.floor(Math.random() ** 2 * seen.length)]);
+  const o = pick(list, lastVoice);
+  if (o) say(o);
 }
 
 // Browser spielen Ton erst nach einer Berührung oder Taste. In der Installation: einmal klicken,

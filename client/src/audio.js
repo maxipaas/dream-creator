@@ -4,10 +4,15 @@
 //   Wetter        – Regen, Donner, knisternde Glut
 //   Ereignisse    – Aufsteigen, Verdichten zum festen Modell, Zerfallen, Vergessen; räumlich an der Stelle des Objekts
 //   Stimmen       – optionale KI-Geräusche der Objekte (Walgesang, Schnauben), ebenfalls räumlich
+// Räumlich heißt: Der Klang zieht mit seinem Objekt mit. Normal für Stereo-Lautsprecher neben dem Bild gerechnet,
+// mit ?kopfhoerer in der Adresse für Kopfhörer (dann hört man auch hinten und oben).
 // Browser erlauben Ton erst nach einer Berührung oder Taste; vorher sind alle Aufrufe stumm.
 
 // Gesamtlautstärke (0..1); im Raum lieber am Verstärker nachregeln. Im Testmodus mit den Tasten + und - änderbar.
 let VOLUME = 0.3;
+// Verhältnis: der Klangteppich (Akkord, Bass, Rauschen, Anschwellen, Regen) bleibt im Hintergrund, die Objekte stehen davor
+const BED = 0.5;
+const OBJECTS = 1.6;
 
 const midi = (m) => 440 * 2 ** ((m - 69) / 12);
 
@@ -41,7 +46,7 @@ const PROGRESSIONS = {
 let ctx = null;
 let step = 0, nextStep = 0, nextSwell = 0;
 let choir, choirVoices;
-let master, comp, reverb, wet, dry;
+let master, comp, reverb, wet, dry, bedDry, bedWet;
 let pad, padFilter, padVoices, sub, subGain, glass, glassGain, bedFilter, bedGain, bedDuck, rainGain;
 let mood = { emotion: "neutral", intensity: 0, arousal: 0.3, valence: 0 };
 let weather = { rain: 0, ash: 0 };
@@ -115,6 +120,12 @@ function build() {
   dry.gain.value = 0.6;
   reverb.connect(wet).connect(master);
   dry.connect(master);
+  // Alles, was zum Klangteppich gehört, läuft hierüber
+  bedDry = ctx.createGain();
+  bedWet = ctx.createGain();
+  bedDry.gain.value = bedWet.gain.value = BED;
+  bedDry.connect(dry);
+  bedWet.connect(reverb);
 
   // Flächenakkord: je Stimme zwei leicht verstimmte Sägezähne, gemeinsam weich gefiltert
   padFilter = ctx.createBiquadFilter();
@@ -125,8 +136,8 @@ function build() {
   pad = ctx.createGain();
   pad.gain.value = 0.08;
   padFilter.connect(pad);
-  pad.connect(dry);
-  pad.connect(reverb);
+  pad.connect(bedDry);
+  pad.connect(bedWet);
   const chord = CHORDS.neutral;
   padVoices = chord.notes.map((n, i) => {
     const g = ctx.createGain();
@@ -175,10 +186,10 @@ function build() {
     return o;
   });
   lfo(0.011, 0.02, choir.gain); // der Chor kommt und geht in sehr langen Wellen
-  choir.connect(reverb);
+  choir.connect(bedWet);
   const choirDry = ctx.createGain();
   choirDry.gain.value = 0.25;
-  choir.connect(choirDry).connect(dry);
+  choir.connect(choirDry).connect(bedDry);
 
   // Tiefer Grund: Sinus eine Oktave unter dem Grundton und auf dem Grundton
   subGain = ctx.createGain();
@@ -191,7 +202,7 @@ function build() {
     o.start();
     return o;
   });
-  subGain.connect(dry);
+  subGain.connect(bedDry);
 
   // Glas: sehr hohe, leise Obertöne mit Flimmern, fast nur im Hall
   glassGain = ctx.createGain();
@@ -207,7 +218,7 @@ function build() {
     o.start();
     return o;
   });
-  glassGain.connect(reverb);
+  glassGain.connect(bedWet);
 
   // Rauschen: braunes Rauschen durch einen wandernden Bandpass – Wind, Weite, Grundrauschen des Traums
   bedFilter = ctx.createBiquadFilter();
@@ -221,8 +232,8 @@ function build() {
   // Bei Regen tritt das Grundrauschen zurück, damit sich die beiden Rauschen nicht vermischen
   bedDuck = ctx.createGain();
   loopNoise(noiseBuffer(6, true)).connect(bedFilter).connect(bedGain).connect(bedDuck);
-  bedDuck.connect(dry);
-  bedDuck.connect(reverb);
+  bedDuck.connect(bedDry);
+  bedDuck.connect(bedWet);
 
   // Regen: weiches, gedämpftes Rauschen wie Regen auf weitem Feld, ohne Hall (der verschmiert es)
   const rainHigh = ctx.createBiquadFilter();
@@ -234,7 +245,7 @@ function build() {
   rainGain = ctx.createGain();
   rainGain.gain.value = 0;
   loopNoise(noiseBuffer(4)).connect(rainHigh).connect(rainLow).connect(rainGain);
-  rainGain.connect(dry);
+  rainGain.connect(bedDry);
 
   setMood(mood);
 }
@@ -308,24 +319,8 @@ export function setWeather(w) {
 // Kamera als Zuhörer, damit die Objekte von dort klingen, wo sie sind
 export function listen(camera, t) {
   if (!running()) return;
-  const L = ctx.listener;
-  const p = camera.position;
-  const f = camera.getWorldDirection(camera.userData.dir ??= camera.position.clone());
   const now = ctx.currentTime;
-  if (L.positionX) {
-    L.positionX.value = p.x;
-    L.positionY.value = p.y;
-    L.positionZ.value = p.z;
-    L.forwardX.value = f.x;
-    L.forwardY.value = f.y;
-    L.forwardZ.value = f.z;
-    L.upX.value = 0;
-    L.upY.value = 1;
-    L.upZ.value = 0;
-  } else {
-    L.setPosition(p.x, p.y, p.z);
-    L.setOrientation(f.x, f.y, f.z, 0, 1, 0);
-  }
+  hear(camera.position, camera.getWorldDirection(camera.userData.dir ??= camera.position.clone()));
 
   // Atemzüge: alle 20–40 s schwillt der Traum an und wieder ab
   if (t > nextBreath) {
@@ -357,22 +352,74 @@ export function listen(camera, t) {
 
 // --- Bausteine für Ereignisse ---
 
-function spot(pos, gain = 1) {
-  const pan = ctx.createPanner();
-  pan.panningModel = "HRTF";
-  pan.distanceModel = "inverse";
-  pan.refDistance = 6;
-  pan.rolloffFactor = 0.7;
-  pan.positionX.value = pos.x;
-  pan.positionY.value = pos.y;
-  pan.positionZ.value = pos.z;
+const HEADPHONES = new URLSearchParams(location.search).has("kopfhoerer");
+const ear = { x: 0, y: 2, z: 13, fx: 0, fz: -1 }; // wo die Kamera ist und wohin sie schaut (auf dem Boden)
+const spots = new Set(); // gerade klingende Stellen, sie ziehen mit ihrem Objekt mit
+
+function hear(p, f) {
+  const h = Math.hypot(f.x, f.z) || 1;
+  ear.x = p.x; ear.y = p.y; ear.z = p.z;
+  ear.fx = f.x / h; ear.fz = f.z / h;
+  if (HEADPHONES) {
+    const L = ctx.listener;
+    if (L.positionX) {
+      [L.positionX.value, L.positionY.value, L.positionZ.value] = [p.x, p.y, p.z];
+      [L.forwardX.value, L.forwardY.value, L.forwardZ.value] = [f.x, f.y, f.z];
+      [L.upX.value, L.upY.value, L.upZ.value] = [0, 1, 0];
+    } else {
+      L.setPosition(p.x, p.y, p.z);
+      L.setOrientation(f.x, f.y, f.z, 0, 1, 0);
+    }
+  }
+  for (const s of spots) {
+    if (ctx.currentTime < s.until) aim(s);
+    else {
+      spots.delete(s);
+      s.nodes.forEach((n) => n.disconnect());
+    }
+  }
+}
+
+// Eine klingende Stelle ausrichten: Seite, Entfernung und Dämpfung. first: ohne Übergang setzen
+function aim(s, first = false) {
+  const p = s.src.group?.position ?? s.src;
+  const dx = p.x - ear.x, dy = p.y - ear.y, dz = p.z - ear.z;
+  const flat = Math.hypot(dx, dz) || 0.001, d = Math.hypot(flat, dy);
+  const front = (dx * ear.fx + dz * ear.fz) / flat, side = (dz * ear.fx - dx * ear.fz) / flat; // side: +1 rechts
+  const set = (param, v) => (first ? (param.value = v) : param.setTargetAtTime(v, ctx.currentTime, 0.08));
+  // Nahes klingt deutlich lauter und klarer; Fernes leiser, dumpfer und mehr im Hall. Hinter der Kamera dumpfer.
+  set(s.near.gain, 6 / (5 + 1.6 * Math.max(0, d - 5)));
+  set(s.send.gain, 0.35 * Math.min(1.2, (9 / Math.max(d, 1)) ** 0.3));
+  set(s.air.frequency, Math.min(18000, 18000 * Math.exp(-(d - 5) / 9)) * (front < 0 ? 1 + 0.55 * front : 1));
+  if (HEADPHONES) {
+    set(s.pan.positionX, p.x);
+    set(s.pan.positionY, p.y);
+    set(s.pan.positionZ, p.z);
+  } else set(s.pan.pan, Math.max(-0.95, Math.min(0.95, side * 1.3))); // am Bildrand kommt es ganz aus dieser Box
+}
+
+// Eingang für einen Klang an der Stelle von src (Objekt oder feste Position); life: so lange klingt er höchstens
+function spot(src, gain = 1, life = 14) {
   const g = ctx.createGain();
-  g.gain.value = gain;
-  g.connect(pan);
-  pan.connect(dry);
-  const send = ctx.createGain();
-  send.gain.value = 0.9;
-  pan.connect(send).connect(reverb);
+  g.gain.value = gain * OBJECTS;
+  g.channelCount = 1; // Stereo-Aufnahmen zusammenlegen, sonst ist die Richtung nicht zu hören
+  g.channelCountMode = "explicit";
+  const near = ctx.createGain(), send = ctx.createGain(), air = ctx.createBiquadFilter();
+  air.type = "lowpass";
+  air.Q.value = 0.5;
+  let pan;
+  if (HEADPHONES) {
+    pan = ctx.createPanner();
+    pan.panningModel = "HRTF";
+    pan.rolloffFactor = 0; // die Entfernung rechnet aim()
+  } else pan = ctx.createStereoPanner();
+  g.connect(air);
+  air.connect(pan);
+  pan.connect(near).connect(dry);
+  pan.connect(send).connect(reverb); // auch der Hall kommt von dieser Seite
+  const s = { src, near, send, air, pan, nodes: [g, air, near, send, pan], until: ctx.currentTime + life };
+  aim(s, true);
+  spots.add(s);
   return g;
 }
 
@@ -418,9 +465,9 @@ function chordOf(emotion) {
 }
 
 // Ein neues Objekt steigt aus dem Boden auf: aufsteigendes Rauschen und ein Ton, der nach oben gleitet
-export function appear(pos, emotion) {
+export function appear(src, emotion) {
   if (!running()) return;
-  const out = spot(pos, 0.8);
+  const out = spot(src, 0.8);
   noise(out, "bandpass", 250, 3200, 2.5, 0.25, 2.5, 2.5);
   const notes = chordOf(emotion);
   const o = tone(midi(notes[1] + 12), "sine", 0.06, 2, 3, out);
@@ -428,9 +475,9 @@ export function appear(pos, emotion) {
 }
 
 // Verdichten zum festen Modell: tiefer Schlag und ein glockenartiger Akkord im Gefühl
-export function condense(pos, emotion, size = 1.6) {
+export function condense(src, emotion, size = 1.6) {
   if (!running()) return;
-  const out = spot(pos, 1);
+  const out = spot(src, 1);
   const now = ctx.currentTime;
   const boom = tone(70 / Math.sqrt(size / 1.6), "sine", 0.5, 0.4, 4, out);
   boom.frequency.exponentialRampToValueAtTime(38, now + 4);
@@ -443,15 +490,15 @@ export function condense(pos, emotion, size = 1.6) {
 }
 
 // Das feste Modell zerfällt wieder zu Partikeln: fallendes Glitzern
-export function dissolve(pos) {
+export function dissolve(src) {
   if (!running()) return;
-  noise(spot(pos, 0.5), "highpass", 5000, 900, 1, 0.08, 0.3, 3.5);
+  noise(spot(src, 0.5), "highpass", 5000, 900, 1, 0.08, 0.3, 3.5);
 }
 
 // Vergessen: das Objekt bröckelt zu Staub, Körner werden seltener, darunter ein tiefes Seufzen
-export function forget(pos) {
+export function forget(src) {
   if (!running()) return;
-  const out = spot(pos, 0.9);
+  const out = spot(src, 0.9);
   const now = ctx.currentTime;
   for (let i = 0; i < 26; i++) {
     const at = now + (i / 26) ** 1.6 * 5;
@@ -471,7 +518,7 @@ export function thunder(delay = 1) {
 
 function crackle(amount) {
   const pan = (Math.random() - 0.5) * 20;
-  noise(spot({ x: pan, y: 0.5, z: (Math.random() - 0.5) * 20 }, 0.6 * amount), "bandpass", 2500 + Math.random() * 3000, 1200, 3, 0.3, 0.002, 0.03);
+  noise(spot({ x: pan, y: 0.5, z: (Math.random() - 0.5) * 20 }, 0.6 * amount, 2), "bandpass", 2500 + Math.random() * 3000, 1200, 3, 0.3, 0.002, 0.03);
 }
 
 // Großes, filmisches Anschwellen: tiefe Bläserfläche öffnet sich über Sekunden, darunter ein aufsteigendes Rauschen.
@@ -491,8 +538,8 @@ export function swell(strength = 1) {
   const g = ctx.createGain();
   env(g.gain, 0.16 * strength, 6, 8);
   f.connect(g);
-  g.connect(dry);
-  g.connect(reverb);
+  g.connect(bedDry);
+  g.connect(bedWet);
   [-12, 0, 7, 12, base.notes[2]].forEach((n, i) => {
     [-9, 9].forEach((c) => {
       const o = ctx.createOscillator();
@@ -504,11 +551,11 @@ export function swell(strength = 1) {
       o.stop(now + 15);
     });
   });
-  noise(reverb, "bandpass", 200, 2400, 1.2, 0.08 * strength, 5.5, 3);
+  noise(bedWet, "bandpass", 200, 2400, 1.2, 0.08 * strength, 5.5, 3);
 }
 
 // KI-Geräusch eines Objekts abspielen (wird beim ersten Mal geladen)
-export async function voice(pos, url, gain = 1.6) {
+export async function voice(from, url, gain = 1.6) {
   if (!running() || !url) return;
   let buf = buffers.get(url);
   if (!buf) {
@@ -519,7 +566,7 @@ export async function voice(pos, url, gain = 1.6) {
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.playbackRate.value = 0.92 + Math.random() * 0.1; // jedes Mal ein wenig anders, leicht traumhaft verlangsamt
-  const g = spot(pos, gain);
+  const g = spot(from, gain, buf.duration / 0.9 + 1);
   src.connect(g);
   src.start();
 }
