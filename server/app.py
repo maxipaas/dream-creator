@@ -79,11 +79,13 @@ async def handle_utterance(text: str, voice: dict | None = None) -> None:
     for obj in world.placement_order(fresh):
         entry, removed = world.add_object(obj, dream["mood"], placed, view)
         for oid in removed:
-            await broadcast({"type": "remove", "id": oid})
+            await broadcast({"type": "remove", "id": oid, "forgotten": True})
         await broadcast({"type": "object", "object": entry})
         generate(entry, dream)
 
     await behave(behaviors, placed)
+    world.mention(text, {o["name"].strip().lower() for o in dream["objects"]})
+    await tell_fading()  # was gerade verblasste und wieder erwähnt wurde, kommt sofort zurück
     if later:
         asyncio.create_task(transform_later(later, dream, placed, epoch))
 
@@ -247,13 +249,20 @@ async def make_sound(oid: str, description: str, look: str | None = None) -> Non
         log(f"Geräusch für '{description}' fehlgeschlagen: {e}")
 
 
+async def tell_fading() -> None:
+    for o in world.fade_changes():
+        log(f"{o['name']} verblasst" if o["fading"] else f"{o['name']} wird wieder erinnert")
+        await broadcast({"type": "update", "id": o["id"], "fading": o["fading"]})
+
+
 async def caretaker() -> None:
     """Vergessen und Heimkehr: alte Objekte zerfallen, nach längerer Stille wird die Welt wieder still und leer."""
     while True:
         await asyncio.sleep(5)
         try:
+            await tell_fading()
             for oid in world.forget():
-                await broadcast({"type": "remove", "id": oid})
+                await broadcast({"type": "remove", "id": oid, "forgotten": True})
             # die Szene nur alle 10 s ein Stück zurückführen; der Browser blendet weich über
             if int(time.time()) % 10 < 5 and world.drift_home():
                 await broadcast({"type": "scene", "scene": world.scene, "mood": world.mood})

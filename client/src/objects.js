@@ -131,6 +131,7 @@ vec3 deform(vec3 p) {
 const VERT = /* glsl */ `
 ${DEFORM_GLSL}
 uniform float uAppear, uImage, uMesh, uCondense, uDie;
+uniform float uFade, uRise, uSoft; // Vergessen: 0 klar .. 1 fast vergessen; 1 = Staub weht nach oben; Unschärfe in Metern
 uniform float uMorph, uFlow, uFromSize; // Verwandlung: Anteil 0..1, Schwung unterwegs, bisherige Partikelgröße
 uniform vec3 uColA, uColB;
 uniform float uTint, uTurb, uFreq, uSpeed, uSink, uFloorY;
@@ -176,7 +177,13 @@ void main() {
   p += wob * uFlow * 4.0 * max(mo * (1.0 - mo), mi * (1.0 - mi)) * (1.0 - mm);
 
   // Vergehen: Partikel lösen sich und sinken zu Boden
-  p += vec3(wob.x * 0.8, -1.2 - aRand.y * 2.5, wob.z * 0.8) * uDie * (0.4 + aRand.x);
+  float die = mix(uDie, stagger(uDie, aRand.x), uRise);
+  vec3 sinking = vec3(wob.x * 0.8, -1.2 - aRand.y * 2.5, wob.z * 0.8) * (0.4 + aRand.x);
+  // Vergessen: ein Partikel nach dem anderen löst sich und weht als Staub nach oben
+  vec3 rising = vec3(wob.x * 0.7, 1.0 + aRand.y * 2.6, wob.z * 0.7) * (0.6 + aRand.z * 0.6);
+  p += mix(sinking * die, rising * die * die, uRise);
+  // davor werden die Ränder unscharf
+  p += wob * uSoft * smoothstep(0.35, 1.0, uFade);
 
   // Zittern mit der Stimme: fein und schnell, jedes Partikel in eigenem Takt
   p += vec3(sin(uTime * 31.0 + ph * 9.0), sin(uTime * 27.0 + ph * 5.0), sin(uTime * 35.0 + ph * 7.0)) * uVoice * 0.012;
@@ -193,6 +200,9 @@ void main() {
   vColor *= mix(0.9, 0.3, realW);
   vColor = mix(aColFrom, vColor, max(mo, realW));
 
+  // Vergessen beginnt mit der Farbe: sie bleicht zu mattem Grau aus
+  vColor = mix(vColor, vec3(dot(vColor, vec3(0.299, 0.587, 0.114))) * vec3(0.92, 0.95, 1.05), smoothstep(0.0, 0.6, uFade));
+
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   float dist = -mv.z;
   float fog = exp(-uFogDensity * uFogDensity * dist * dist);
@@ -200,7 +210,7 @@ void main() {
   // Tiefenunschärfe: Partikel außerhalb der Schärfeebene werden größer und blasser, wie Bokeh
   float coc = clamp(abs(dist - uDof.x) / uDof.x, 0.0, 1.5) * uDof.y;
   float blur = 1.0 + coc * 3.0;
-  vAlpha = uOpacity * ap * (1.0 - uDie) * (1.0 - uCondense * 0.85) * twinkle * fog / pow(blur, 1.6);
+  vAlpha = uOpacity * (1.0 - 0.45 * smoothstep(0.2, 1.0, uFade)) * ap * (1.0 - die * mix(1.0, die * die, uRise)) * (1.0 - uCondense * 0.85) * twinkle * fog / pow(blur, 1.6);
   gl_PointSize = mix(uFromSize, uSize, mo) * (0.55 + aRand.y * 0.9) * blur * uScale / max(dist, 0.1);
   gl_Position = projectionMatrix * mv;
 }
@@ -377,6 +387,9 @@ export class DreamObject {
       // Angst zittert, Wut und Verwirrung ein wenig
       uVoice: VOICE,
       uLive: { value: 1 },
+      uFade: { value: 0 },
+      uRise: { value: 0 },
+      uSoft: { value: 0.032 * this.size },
       uMorph: { value: 1 },
       uFlow: { value: 0 },
       uFromSize: { value: 0 },
@@ -424,7 +437,7 @@ export class DreamObject {
   }
 
   ready() {
-    return !!this.next && !this.dying && this.u.uLive.value < 0.03 && this.u.uCondense.value < 0.03;
+    return !!this.next && !this.dying && this.u.uLive.value < 0.03 && this.u.uCondense.value < 0.03 && this.u.uFade.value < 0.05;
   }
 
   // Ein Objekt hat durch eine Verwandlung eine neue ID: Bezüge mitnehmen (die Eule sitzt weiter auf dem Neuen)
@@ -517,6 +530,10 @@ export class DreamObject {
         this.orbitAnchor = null;
         this.standsOn = null;
       }
+    }
+    if ("fading" in data) {
+      this.fading = data.fading; // { at, left }: verblasst über die nächsten left Sekunden; null: wieder erinnert
+      if (this.fading) this.u.uFade.value = Math.max(this.u.uFade.value, this.fading.at);
     }
     if (data.image_url && !this.imageUrl) {
       this.imageUrl = data.image_url;
@@ -697,6 +714,7 @@ export class DreamObject {
       uRim: { value: this.pal.b.clone().lerp(this.pal.a, 0.3) },
       uRimStr: { value: 0.9 + this.intensity * 0.8 },
       uFill: { value: 0.14 },
+      uFade: this.u.uFade,
     };
     const shared = {
       uTime: this.u.uTime, uSeed: this.u.uSeed, uDeform: this.u.uDeform, uHalf: this.u.uHalf,
@@ -717,11 +735,12 @@ export class DreamObject {
           // Randlicht in der Gefühlsfarbe und ein wenig Eigenleuchten der Textur:
           // so bleiben auch dunkle Modelle in nächtlichen Szenen als Gestalt lesbar
           if (shader.fragmentShader.includes("vViewPosition") && shader.fragmentShader.includes("#include <opaque_fragment>")) {
-            shader.fragmentShader = "uniform vec3 uRim;\nuniform float uRimStr, uFill;\n" + shader.fragmentShader.replace(
+            shader.fragmentShader = "uniform vec3 uRim;\nuniform float uRimStr, uFill, uFade;\n" + shader.fragmentShader.replace(
               "#include <opaque_fragment>",
               `{
                 float fr = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.5);
                 outgoingLight += uRim * fr * uRimStr + diffuseColor.rgb * uFill;
+                outgoingLight = mix(outgoingLight, vec3(dot(outgoingLight, vec3(0.299, 0.587, 0.114))), smoothstep(0.0, 0.6, uFade));
               }
               #include <opaque_fragment>`,
             );
@@ -743,11 +762,25 @@ export class DreamObject {
   }
 
   // quiet: ohne Klang (z. B. beim Neuaufbau der Welt nach einem Verbindungsabbruch)
-  remove(quiet = false) {
+  // forgotten: vergessen, der Staub weht nach oben; sonst sinken die Partikel zu Boden
+  remove(quiet = false, forgotten = false) {
     if (!this.dying && !quiet) events.emit("forget", this);
     this.dying = true;
     this.want.die = 1;
+    if (forgotten) this.u.uRise.value = 1;
     this.want.condense = 0;
+  }
+
+  // Vergessen in Zeitlupe: Farbe, dann Schärfe, am Ende Staub. Wird es wieder erwähnt, kehrt alles in Sekunden zurück.
+  #forgetting(dt, ease) {
+    const f = this.u.uFade;
+    if (this.dying) {
+      if (this.u.uRise.value) f.value = ease(f.value, 1, 0.8);
+    } else if (this.fading && !this.next) {
+      f.value += (1 - f.value) * Math.min(1, dt / Math.max(this.fading.left, dt));
+      this.fading.left -= dt;
+      if (f.value > 0.35) this.want.condense = 0; // so fest wird die Erinnerung nicht mehr
+    } else f.value = ease(f.value, 0, this.next ? 2.2 : 0.7);
   }
 
   // Gibt false zurück, sobald das Objekt vollständig verschwunden ist
@@ -759,7 +792,7 @@ export class DreamObject {
 
     // Gelegentliches Verdichten zum festen Modell, sobald die Partikel auf der Oberfläche liegen
     if (this.solid && !this.dying && !this.next) {
-      if (this.want.condense === 0 && t > this.meshReadyAt + this.nextCondense) {
+      if (this.want.condense === 0 && u.uFade.value < 0.3 && t > this.meshReadyAt + this.nextCondense) {
         this.want.condense = 1;
         this.condenseUntil = t + this.#span(this.pal.solid);
         if (this.fresh) this.freshUntil = Math.min(this.freshUntil, t + 8);
@@ -783,7 +816,8 @@ export class DreamObject {
     // Bis das neue Bild da ist, löst sich die alte Gestalt nur halb auf; dann fließt alles in die neue
     if (this.want.image || this.want.mesh || t - this.bornAt > 12) this.want.morph = 1;
     u.uMorph.value = ease(u.uMorph.value, this.want.morph, 0.5);
-    u.uDie.value = ease(u.uDie.value, this.want.die, 0.35);
+    u.uDie.value = ease(u.uDie.value, this.want.die, u.uRise.value ? 0.25 : 0.35);
+    this.#forgetting(dt, ease);
 
     if (this.solid) {
       const o = u.uCondense.value * (1 - u.uDie.value);
@@ -808,7 +842,7 @@ export class DreamObject {
     const u = this.u, p = this.group.position, half = u.uHalf.value;
     const lift = Math.max(0, p.y - half.y);
     const body = 0.25 + 0.35 * u.uMesh.value + 0.4 * u.uCondense.value;
-    const s = body * u.uAppear.value * (1 - u.uDie.value) * Math.exp(-lift * 0.35);
+    const s = body * u.uAppear.value * (1 - u.uDie.value) * (1 - 0.6 * u.uFade.value) * Math.exp(-lift * 0.35);
     const r = Math.max(half.x, half.z) * 1.3 + lift * 0.15;
     if (!this.oldShadow) return [p.x, p.z, r, s];
     const k = u.uMorph.value, old = this.oldShadow; // Verwandlung: der Schatten geht weich über
@@ -1040,7 +1074,7 @@ export class DreamObject {
   // Schreibt die Stelle in out und gibt die gewünschte Drehung zurück (oder undefined: Drehung bleibt).
   #wander(dt, t, out) {
     const m = WANDER[this.motion] ?? WANDER[this.#bodyMotion()];
-    const base = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace; // Große etwas schneller, aber nie hastig
+    const base = m.speed * Math.min(1.25, Math.sqrt(this.size / 1.6)) * this.pace * (1 - 0.5 * this.u.uFade.value); // Große etwas schneller, aber nie hastig
     let speed = base;
     const w = (this.roam ??= {
       pos: this.group.position.clone(), vel: new THREE.Vector3(), goal: new THREE.Vector3(),

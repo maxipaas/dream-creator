@@ -35,7 +35,7 @@ function voiceTick(t) {
   if (t < nextVoiceAt) return;
   nextVoiceAt = t + 10 + Math.random() * 5;
   const voiced = [...objects.values()]
-    .filter((o) => o.soundUrl && !o.dying)
+    .filter((o) => o.soundUrl && !o.dying && o.u.uFade.value < 0.5) // Verblasstes schweigt
     .sort((a, b) => b.created - a.created)
     .slice(0, VOICES)
     // Neue Objekte melden sich zuerst beim Festwerden; nur wenn nach 40 s noch kein Modell kam, auch ohne
@@ -159,7 +159,7 @@ function handle(msg) {
       objects.get(msg.id)?.apply(msg);
       break;
     case "remove":
-      objects.get(msg.id)?.remove();
+      objects.get(msg.id)?.remove(false, msg.forgotten);
       break;
   }
 }

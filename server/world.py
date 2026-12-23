@@ -2,12 +2,15 @@
 import math
 import os
 import random
+import re
 import time
 import uuid
 
 MAX_OBJECTS = 30
 # Vergessen: jedes Objekt lebt 5–8 Minuten; wird es wieder erwähnt, lebt es länger
 LIFE = (float(os.environ.get("OBJECT_LIFE_MIN", "300")), float(os.environ.get("OBJECT_LIFE_MAX", "480")))
+# So lange vor dem Ende beginnt es zu verblassen; wird es in dieser Zeit erwähnt, kommt es zurück
+FADE = float(os.environ.get("OBJECT_FADE", "60"))
 # Nach so vielen Sekunden Stille beginnt die Welt, in den leeren Traumraum zurückzukehren,
 # nach RESET_AFTER ist sie wieder ganz leer (Himmel, Boden, Wetter)
 FADE_AFTER = float(os.environ.get("SILENCE_FADE", "120"))
@@ -297,6 +300,37 @@ def _place(o: dict, placed: dict[str, dict], view: dict) -> tuple[list[float], d
     return [round(x, 2), round(y, 2), round(z, 2)], orbit, stands_on
 
 
+def remember(o: dict) -> None:
+    """Wieder erwähnt: lebt noch mindestens LIFE[0] Sekunden."""
+    o["expires"] = max(o["expires"], time.time() + LIFE[0])
+
+
+def mention(text: str, new: set[str] = frozenset()) -> None:
+    """Alles, was der Satz beim Namen nennt, wird wieder erinnert ("das Pferd", "die Pferde", "des Pferdes").
+    new: Namen, die der Satz gerade neu entstehen lässt; damit ist nicht das Alte gemeint."""
+    for o in objects.values():
+        name = o["name"].strip().lower()
+        if name not in new and re.search(rf"\b{re.escape(name)}(e|n|s|en|es|er|ern)?\b", text.lower()):
+            remember(o)
+
+
+def _fading(o: dict, now: float) -> dict | None:
+    """Wie weit etwas schon verblasst ist (at, 0..1) und wie viele Sekunden ihm bleiben."""
+    left = o["expires"] - now
+    return {"at": round(1 - max(0.0, left) / FADE, 3), "left": round(max(0.0, left), 1)} if left < FADE else None
+
+
+def fade_changes() -> list[dict]:
+    """Objekte, die seit dem letzten Aufruf zu verblassen begonnen haben oder wieder erinnert wurden."""
+    now, out = time.time(), []
+    for o in objects.values():
+        f = _fading(o, now)
+        if bool(f) != bool(o["fading"]):
+            o["fading"] = f
+            out.append(o)
+    return out
+
+
 def set_behavior(b: dict, placed: dict[str, dict]) -> dict | None:
     """Jagen, folgen, fliehen: verknüpft zwei Objekte (oder ein Objekt mit "ich"). Gibt das handelnde Objekt zurück."""
     actor = _find_anchor(b.get("actor"), placed)
@@ -304,7 +338,9 @@ def set_behavior(b: dict, placed: dict[str, dict]) -> dict | None:
     if not isinstance(actor, dict) or not target or target is actor:
         return None
     actor["behavior"] = {"kind": b["kind"], "target_id": "viewer" if target == "viewer" else target["id"]}
-    actor["expires"] = max(actor["expires"], time.time() + LIFE[0])  # wer gerade handelt, bleibt noch eine Weile
+    remember(actor)  # wer gerade handelt, bleibt noch eine Weile
+    if target != "viewer":
+        remember(target)
     return actor
 
 
@@ -342,6 +378,7 @@ def _entry(obj: dict, obj_mood: dict | None, position: list[float], **links) -> 
         "sound": obj.get("sound"),
         "sound_url": None,
         "behavior": None,
+        "fading": None,
         **links,
     }
 
@@ -401,7 +438,7 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
     if obj.get("anchor"):
         a = _find_anchor(obj["anchor"], placed)
         if isinstance(a, dict):
-            a["expires"] = max(a["expires"], time.time() + LIFE[0])
+            remember(a)
             if obj.get("relation") and not stands_on:
                 anchor_id = a["id"]
                 ax, az = _where(a)  # relativ zur jetzigen Stelle des Bezugs, so wie er beim Platzieren genommen wurde
@@ -426,7 +463,7 @@ def update_object(oid: str, **fields) -> dict | None:
 
 
 def snapshot() -> dict:
-    return {"type": "snapshot", "scene": scene, "mood": mood, "viewer": viewer, "objects": list(objects.values())}
+    return {"type": "snapshot", "scene": scene, "mood": mood, "viewer": viewer, "objects": [{**o, "fading": _fading(o, time.time())} for o in objects.values()]}
 
 
 
