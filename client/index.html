@@ -13,7 +13,7 @@
       #heard { display: none; }
       body.debug #heard { display: block; }
       #heard {
-        position: fixed; left: 50%; bottom: 9vh; transform: translateX(-50%);
+        position: fixed; left: 50%; bottom: 15vh; transform: translateX(-50%);
         width: min(80vw, 900px); text-align: center;
         font: 300 clamp(16px, 2.2vw, 30px)/1.4 Georgia, "Times New Roman", serif;
         font-style: italic; letter-spacing: 0.02em;
@@ -22,11 +22,10 @@
       }
       #heard.show { opacity: 1; }
 
-      /* Leuchtpunkt: das System hört gerade zu */
+      /* Zuhör-Zeichen: Lichtring, der mit der Stimme ausschlägt (gezeichnet in listen.js) */
       #ear {
-        position: fixed; left: 50%; bottom: 4vh; width: 12px; height: 12px; margin-left: -6px;
-        border-radius: 50%; background: rgba(200, 190, 255, 0.25);
-        transition: background 0.3s, box-shadow 0.3s, transform 0.3s; pointer-events: none;
+        position: fixed; left: 50%; bottom: -9vh; width: 33vh; height: 33vh; margin-left: -16.5vh; /* wächst mit dem Schirm */
+        pointer-events: none;
       }
       /* Hinweis, solange der Ton noch nicht freigegeben ist; verschwindet nach dem ersten Klick */
       #sound {
@@ -34,7 +33,6 @@
         color: rgba(220, 210, 255, 0.45); letter-spacing: 0.08em; transition: opacity 2s; pointer-events: none;
       }
       #sound.on { opacity: 0; }
-      #ear.on { background: #fff; box-shadow: 0 0 24px 8px rgba(190, 170, 255, 0.8); transform: scale(1.4); }
 
       /* Nur im Testmodus (?debug oder Taste T): Träume eintippen statt sprechen */
       #debug {
@@ -55,7 +53,7 @@
       <span id="status">verbinde …</span>
     </div>
     <div id="heard"></div>
-    <div id="ear"></div>
+    <canvas id="ear"></canvas>
     <div id="sound">klicken für Ton</div>
     <script type="module" src="/src/main.js"></script>
   </body>

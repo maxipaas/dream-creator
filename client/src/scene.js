@@ -9,6 +9,7 @@ import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { palette } from "./palette.js";
 import { pointScale, dof } from "./objects.js";
 import { Weather } from "./weather.js";
+import { VOICE } from "./listen.js";
 
 const MAX_SHADOWS = 24;
 
@@ -86,7 +87,7 @@ const dot = (() => {
 })();
 
 const GROUND_VERT = /* glsl */ `
-uniform float uTime, uScale, uFogDensity, uRadius;
+uniform float uTime, uScale, uFogDensity, uRadius, uVoice;
 uniform vec3 uW0, uW1, uLight, uEmo;
 uniform vec2 uDof;
 uniform vec4 uShadows[${MAX_SHADOWS}];
@@ -140,6 +141,8 @@ void main() {
 
   p.y = h;
   p.xz += sway * uW0.z / sum;
+  // jemand spricht: der Boden zittert leicht mit
+  p += vec3(sin(t * 29.0 + aRand.x * 40.0) * 0.6, sin(t * 33.0 + aRand.y * 40.0), sin(t * 31.0 + aRand.z * 40.0) * 0.6) * uVoice * 0.02;
 
   // Licht der Szene und Gefühl färben den Boden
   col *= 0.45 + uLight * 1.1;
@@ -278,6 +281,7 @@ export function createWorld(container, hooks = {}) {
   gGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), SPAN);
   const gU = {
     uTime: { value: 0 },
+    uVoice: VOICE,
     uScale: pointScale,
     uFogDensity: { value: 0.04 },
     uRadius: { value: SPAN / 2 },

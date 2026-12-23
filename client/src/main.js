@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { createWorld } from "./scene.js";
 import { DreamObject, events } from "./objects.js";
 import * as audio from "./audio.js";
+import { createEar } from "./listen.js";
 
 const world = createWorld(document.body, { onFlash: (delay) => audio.thunder(delay) });
 
@@ -66,7 +67,7 @@ unlock();
 const objects = new Map();
 DreamObject.all = () => objects.values();
 const heard = document.getElementById("heard");
-const ear = document.getElementById("ear");
+const ear = createEar(document.getElementById("ear"));
 const status = document.getElementById("status");
 const input = document.getElementById("dreamInput");
 
@@ -115,6 +116,7 @@ function handle(msg) {
       msg.objects.forEach((o) => addObject(o, true));
       break;
     case "heard":
+      ear.accepted(); // der Satz ist angekommen: der Ring leuchtet kurz grün
       audio.swell(); // jemand hat geträumt: der Raum holt tief Luft
       heard.textContent = `„${msg.text}“`;
       heard.classList.add("show");
@@ -122,7 +124,10 @@ function handle(msg) {
       heardTimer = setTimeout(() => heard.classList.remove("show"), 7000);
       break;
     case "listening":
-      ear.classList.toggle("on", msg.active);
+      ear.listening(msg.active);
+      break;
+    case "level":
+      ear.level(msg.v);
       break;
     case "scene":
       world.setScene(msg.scene, msg.mood);

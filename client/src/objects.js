@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshSurfaceSampler } from "three/addons/math/MeshSurfaceSampler.js";
 import { palette } from "./palette.js";
+import { VOICE } from "./listen.js";
 
 const COUNT = 14000;
 const SIZES = { small: 0.9, medium: 1.6, large: 2.6, huge: 4.0 };
@@ -131,6 +132,7 @@ uniform float uAppear, uImage, uMesh, uCondense, uDie;
 uniform vec3 uColA, uColB;
 uniform float uTint, uTurb, uFreq, uSpeed, uSink, uFloorY;
 uniform float uSize, uScale, uOpacity, uFogDensity;
+uniform float uVoice; // jemand spricht gerade: die Partikel zittern leicht mit
 uniform vec2 uDof;
 attribute vec3 aImage, aMesh, aColImg, aColMesh;
 attribute vec4 aRand;
@@ -166,6 +168,9 @@ void main() {
 
   // Vergehen: Partikel lösen sich und sinken zu Boden
   p += vec3(wob.x * 0.8, -1.2 - aRand.y * 2.5, wob.z * 0.8) * uDie * (0.4 + aRand.x);
+
+  // Zittern mit der Stimme: fein und schnell, jedes Partikel in eigenem Takt
+  p += vec3(sin(uTime * 31.0 + ph * 9.0), sin(uTime * 27.0 + ph * 5.0), sin(uTime * 35.0 + ph * 7.0)) * uVoice * 0.012;
 
   vec3 emo = mix(uColA, uColB, aRand.z);
   vec3 real = mix(aColImg, aColMesh, mm);
@@ -347,6 +352,7 @@ export class DreamObject {
       uFlap: { value: 0 },
       uFluke: { value: FLUKE.test(this.kind) ? 1 : 0 },
       // Angst zittert, Wut und Verwirrung ein wenig
+      uVoice: VOICE,
       uTremble: { value: ({ fear: 1, anger: 0.5, confusion: 0.4 }[this.emotion] ?? 0) * (0.4 + 0.6 * this.intensity) + 0.35 * Math.max(0, this.voice.loud) },
       uAppear: { value: 0 },
       uImage: { value: 0 },

@@ -201,6 +201,11 @@ def on_listening(active: bool) -> None:
         asyncio.run_coroutine_threadsafe(broadcast({"type": "listening", "active": active}), loop)
 
 
+def on_level(v: float) -> None:
+    if loop:
+        asyncio.run_coroutine_threadsafe(broadcast({"type": "level", "v": v}), loop)
+
+
 def on_transcript(text: str, voice: dict | None = None) -> None:
     if loop:
         asyncio.run_coroutine_threadsafe(handle_utterance(text, voice), loop)
@@ -218,7 +223,7 @@ async def lifespan(_app: FastAPI):
     if os.environ.get("MIC") == "1":
         import audio
 
-        audio.start(on_listening, on_transcript)
+        audio.start(on_listening, on_transcript, on_level)
         log("Mikrofon aktiv")
     yield
 
