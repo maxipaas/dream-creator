@@ -60,15 +60,19 @@ Something that was dreamed before does not need to be generated again: a whale t
 ## Features
 
 - **Speech to world:** speech is transcribed locally. Claude splits each utterance into objects, scene changes and mood, using a strict schema.
+- **A ring that listens:** the only sign on screen is a small ring of light. It swings with the voice while someone speaks, breathes while the sentence is recognized and glows mint green once it is accepted. The particles in the world tremble very slightly along with the voice.
+- **The voice leaves its mark:** how something is said shapes what appears. Whispered things are smaller and stay translucent, loud ones are larger and restless, and fast speech makes the particles move faster. Everything is measured relative to the last sentences in the room.
 - **Spatial understanding:** *"a tree next to me"*, *"a fox running around the tree"*, *"an owl above me"* and *"a crow on the piano"* are placed accordingly. "Me" is the camera's position at the moment of speaking.
 - **Living objects without a skeleton:** a vertex shader deforms each model according to its body type and its actual movement. Four-legged animals move their legs in a diagonal gait, birds beat their wings and glide, fish swim with a wave that grows toward the tail, whales beat their fluke up and down, plants sway and jellyfish pulse. Bodies bend into turns, stop moving when they stand still and tremble when the dream is fearful. Anything that walks gets legs, so a walking piano really walks.
 - **Creatures react to each other:** when the dream says so, they chase, follow or flee ("a fox chased a hare", "the horse followed me"), also between things that were already there. Without being told, small animals keep clear of much larger moving things at their height, animals of the same kind walk together in the leader's trail, and something new appearing nearby gets a curious look. Chasers come in bursts and never catch up.
+- **Transformations:** *"the horse turned into a whale"* makes the horse pause, and then its own particles drift into the shape of the whale. Things can also change their material or size, or dissolve into water or fog. Whatever sat on them, chased them or followed them keeps doing so. A mere comparison ("the tree looked like a person") changes nothing.
 - **Environment:** a generated 360° sky panorama, a particle ground (water, grass, sand, snow, stone), fog and light. New places blend with the old ones instead of replacing them.
 - **Weather as particles:** rain, thunderstorms with lightning, snow, fireflies, ash and embers.
 - **Emotions:** nine emotional palettes (fear, joy, sadness, calm, wonder, anger, longing, confusion, neutral) drive particle colors, turbulence, light and music.
-- **Generative soundscape:** an evolving drone with a slow chord progression per emotion, a choir layer, cinematic swells, spatial sounds when objects appear, condense or fade, and an optional AI sound effect per object (whale song, a horse snorting).
+- **Generative soundscape:** an evolving drone with a slow chord progression per emotion, a choir layer and cinematic swells. It stays in the background, and the objects sound in front of it.
+- **Spatial sound:** objects are heard when they appear, condense and fade, and each can have its own AI sound effect (whale song, a horse snorting). A sound moves with its object, gets quieter and duller with distance and can also come from beside or behind the camera. A new object is heard as soon as its shape can be made out. After that all objects take turns, one at a time, and the newest is heard most often.
 - **Cinematic look:** bloom, particle depth of field, film grain, vignette, a subtle chromatic edge and rim light in the emotion's color.
-- **Forgetting:** objects dissolve into dust after 5 to 8 minutes. After a long silence the world drifts back to an empty dream space.
+- **Forgetting:** objects live for 5 to 8 minutes. In the last minute they lose their color, their edges blur, and finally they blow away upward as dust. If someone mentions a fading object by name, it comes back and stays for at least 5 more minutes. After a long silence the world drifts back to an empty dream space.
 - **Model library:** the parser gives every object a short look key (`owl`, `glass whale`). Models and sounds are stored by that key and reused, so the world gets faster with every visitor. Models made at a lower quality setting are regenerated once.
 - **Content filter:** offensive or harmful descriptions are turned into something harmless and dreamlike, because the installation runs in public. If Claude is unreachable, the fallback parser has no filter, so its objects stay particle swarms and nothing is generated.
 
@@ -102,7 +106,7 @@ flowchart LR
 
 - **Server (Python, FastAPI):** records and transcribes speech, calls the parser, keeps the shared world state, places objects in space, runs the generation queue and caches every result on disk.
 - **Client (three.js, Vite):** renders the world in a browser in fullscreen on a projector. All particle motion runs on the GPU in custom GLSL shaders. Solid models reuse the same deformation code, so particles and meshes move identically.
-- **Audio (Web Audio API):** all music and sound effects are synthesized in the browser. The camera is the listener, so objects sound from where they are.
+- **Audio (Web Audio API):** the music and most sounds are synthesized in the browser, only the objects' own sound effects are generated files. The camera is the listener. By default the sound is panned for two speakers beside the picture, and headphones get full 3D sound.
 
 ## Tech stack
 
@@ -116,7 +120,7 @@ flowchart LR
 | Sound effects | ElevenLabs Sound Effects via fal.ai |
 | Backend | Python 3.12, FastAPI, WebSockets, asyncio, `uv` |
 | Frontend | three.js, custom GLSL shaders, `EffectComposer` post-processing, Vite |
-| Audio | Web Audio API (synthesis, convolution reverb, HRTF spatial audio) |
+| Audio | Web Audio API (synthesis, convolution reverb, stereo panning for speakers, HRTF for headphones) |
 
 ## Project structure
 
@@ -124,18 +128,21 @@ flowchart LR
 server/
   app.py            FastAPI app, WebSocket, pipeline orchestration, forgetting
   audio.py          microphone, speech detection, local transcription
-  dream_parser.py   Claude prompt and schema (objects, scene, mood, content filter)
+  voice.py          how something was said: loudness, whispering, pace, melody
+  dream_parser.py   Claude prompt and schema (objects, scene, mood, transformations, content filter)
   world.py          shared world state, spatial placement, mood blending
   generator.py      fal.ai calls (image, 3D model, sky, sound) with disk cache, cutout
   library.py        reusable models and sounds by look key
   tools/cutout.swift  background removal with Apple Vision (compiled on first use)
   tests/            parser, speech and 3D model comparison scripts
 client/
-  src/main.js       connection to the server, sound scheduling
+  src/main.js       connection to the server, render loop
+  src/listen.js     the ring that shows the installation is listening
   src/scene.js      sky, ground, fog, light, camera, post-processing
   src/objects.js    particle objects, stages, motion, solid models
   src/weather.js    rain, snow, fireflies, ash, lightning
   src/audio.js      generative soundscape and spatial sound effects
+  src/voices.js     which object is heard when
   src/palette.js    emotion palettes
 ```
 
@@ -161,7 +168,7 @@ npm install
 npm run dev                   # http://localhost:5181
 ```
 
-Open the client in a browser and click once to enable sound. Add `?debug` to the URL, or press **T**, to type dreams instead of speaking them. In debug mode, **R** resets the world on every connected screen.
+Open the client in a browser and click once to enable sound. The keys **+** and **−** change the volume. For headphones, add `?kopfhoerer` to the URL. Add `?debug` to the URL, or press **T**, to type dreams instead of speaking them. In debug mode, **R** resets the world on every connected screen.
 
 Without API keys the app still runs. A simple keyword parser takes over, and objects stay particle swarms.
 
