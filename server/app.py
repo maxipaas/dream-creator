@@ -21,6 +21,7 @@ import generator
 import library
 import world
 
+SEEN = 12  # so viele Sekunden ist etwas fertig zu sehen, bevor es sich im selben Traumsatz verwandelt
 clients: set[WebSocket] = set()
 loop: asyncio.AbstractEventLoop | None = None
 
@@ -62,24 +63,104 @@ async def handle_utterance(text: str, voice: dict | None = None) -> None:
     if sky_changed and generator.enabled():
         asyncio.create_task(make_sky(world.scene["sky_prompt"]))
 
-    # Bezugsobjekte zuerst, damit "die Eule saß im Baum" den Baum schon vorfindet
-    placed: dict[str, dict] = {}
-    for obj in world.placement_order(dream["objects"]):
-        if voice:
+    if voice:
+        for obj in dream["objects"]:
             obj["voice"] = {k: voice[k] for k in ("loud", "whisper", "tempo", "lively")}
+    placed: dict[str, dict] = {}
+    behaviors = dream.get("behaviors") or []
+
+    # Verwandlungen: was schon in der Welt ist, verwandelt sich sofort. Nennt der Satz auch die Quelle neu
+    # ("ein Wal verwandelte sich in einen Vogel"), muss man sie erst einmal gesehen haben.
+    now, later, fresh = split_transforms(dream)
+    for source, target in now:
+        await transform(source, target, dream, placed, view)
+
+    # Bezugsobjekte zuerst, damit "die Eule saß im Baum" den Baum schon vorfindet
+    for obj in world.placement_order(fresh):
         entry, removed = world.add_object(obj, dream["mood"], placed, view)
         for oid in removed:
             await broadcast({"type": "remove", "id": oid})
         await broadcast({"type": "object", "object": entry})
-        if generator.enabled():
-            if dream.get("unchecked"):
-                continue  # Ersatz-Parser ohne Inhaltsfilter: nur Schwarm, keine Bilder oder Modelle
-            asyncio.create_task(materialize(entry["id"], entry["prompt"], entry.get("look")))
-            if entry.get("sound") and generator.SOUND:
-                asyncio.create_task(make_sound(entry["id"], entry["sound"], entry.get("look")))
+        generate(entry, dream)
 
-    # Wer jagt, folgt oder flieht vor wem; auch zwischen Wesen, die schon vorher in der Welt waren
-    for b in dream.get("behaviors") or []:
+    await behave(behaviors, placed)
+    if later:
+        asyncio.create_task(transform_later(later, dream, placed, epoch))
+
+
+def split_transforms(dream: dict) -> tuple[list, list, list]:
+    """Teilt die Verwandlungen in sofortige (Quelle, Ziel) und spätere (Name der Quelle, Ziel) und gibt dazu die
+    Objekte zurück, die ganz normal neu entstehen. Ziel ist None, wenn sich etwas ohne Rest auflöst."""
+    fresh = list(dream["objects"])
+    now, later, used = [], [], set()
+    for tr in dream.get("transforms") or []:
+        key = lambda n: (n or "").strip().lower()  # noqa: E731
+        target = next((o for o in reversed(fresh) if key(o["name"]) == key(tr["target"])), None) if tr["target"] else None
+        if tr["target"] and not target:
+            continue  # Ziel fehlt (z. B. herausgefiltert): alles bleibt, wie es ist
+        told = any(o is not target and key(o["name"]) == key(tr["source"]) for o in dream["objects"])
+        source = None if told else world.find(tr["source"])
+        if source and source["id"] in used:
+            continue
+        if told:
+            later.append((tr["source"], target))
+        elif source:
+            used.add(source["id"])
+            now.append((source, target))
+        else:
+            continue  # Quelle gibt es nicht (mehr): das Ziel entsteht einfach neu
+        if target:
+            fresh = [o for o in fresh if o is not target]
+    return now, later, fresh
+
+
+async def transform(source: dict, target: dict | None, dream: dict, placed: dict, view: dict) -> None:
+    if target is None:
+        world.objects.pop(source["id"], None)
+        log(f"Verwandlung: {source['name']} löst sich auf")
+        await broadcast({"type": "remove", "id": source["id"]})
+        return
+    entry, shift = world.transform(source, target, dream["mood"], view)
+    placed[target["name"].strip().lower()] = entry
+    log(f"Verwandlung: {source['name']} → {entry['name']} ({entry['look']})")
+    await broadcast({"type": "morph", "from": source["id"], "object": entry, "shift": shift})
+    generate(entry, dream)
+
+
+async def transform_later(todo: list, dream: dict, placed: dict, epoch: int) -> None:
+    """Die Quelle entsteht gerade erst: warten, bis ihre Gestalt fertig ist und man sie eine Weile gesehen hat."""
+    for name, target in todo:
+        source = placed.get(name.strip().lower())
+        waited = 0
+        while source and source["id"] in world.objects and source["stage"] != "mesh" and waited < 45:
+            await asyncio.sleep(1)
+            waited += 1
+        await asyncio.sleep(SEEN)
+        if world.epoch != epoch:
+            return
+        if not source or source["id"] not in world.objects:
+            continue
+        try:
+            await transform(source, target, dream, placed, world.viewer_pose())
+            if target:
+                new = target["name"].strip().lower()
+                await behave([b for b in dream.get("behaviors") or [] if new in (b["actor"].strip().lower(), b["target"].strip().lower())], placed)
+        except Exception as e:
+            log(f"Verwandlung fehlgeschlagen: {e}")
+
+
+def generate(entry: dict, dream: dict) -> None:
+    """Bild, Modell und Geräusch für ein neues Objekt anstoßen."""
+    if not generator.enabled() or dream.get("unchecked"):
+        return  # Ersatz-Parser ohne Inhaltsfilter: nur Schwarm, keine Bilder oder Modelle
+    asyncio.create_task(materialize(entry["id"], entry["prompt"], entry.get("look")))
+    if entry.get("sound") and generator.SOUND:
+        asyncio.create_task(make_sound(entry["id"], entry["sound"], entry.get("look")))
+
+
+async def behave(behaviors: list[dict], placed: dict) -> None:
+    """Wer jagt, folgt oder flieht vor wem; auch zwischen Wesen, die schon vorher in der Welt waren."""
+    for b in behaviors:
         actor = world.set_behavior(b, placed)
         if actor:
             log(f"Verhalten: {actor['name']} {b['kind']} {b['target']}")

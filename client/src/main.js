@@ -103,18 +103,34 @@ function connect() {
   ws.onmessage = (e) => handle(JSON.parse(e.data));
 }
 
+const create = (data, quiet = false, from = null) =>
+  new DreamObject(data, world.scene, world.camera, (id) => objects.get(id), quiet, from);
+
 function addObject(data, quiet = false) {
-  if (!objects.has(data.id)) objects.set(data.id, new DreamObject(data, world.scene, world.camera, (id) => objects.get(id), quiet));
+  if (!objects.has(data.id)) objects.set(data.id, create(data, quiet));
+}
+
+// Eines wird zum anderen: das alte Objekt hält inne und wird dann in frame() vom neuen abgelöst
+function morphObject(from, data) {
+  const old = objects.get(from);
+  if (!old || old.dying) return addObject(data);
+  objects.delete(from);
+  old.loosen(data);
+  objects.set(data.id, old);
+  objects.forEach((o) => o.rewire(from, data.id));
 }
 
 function handle(msg) {
   switch (msg.type) {
-    case "snapshot":
-      objects.forEach((o) => o.remove(true));
+    case "snapshot": {
+      // Nach einem Verbindungsabbruch bleibt stehen, was der Server noch kennt; nur Vergangenes geht
+      const known = new Set(msg.objects.map((o) => o.id));
+      objects.forEach((o, id) => known.has(id) || o.remove(true));
       world.setScene(msg.scene, msg.mood);
       audio.setMood(msg.mood);
-      msg.objects.forEach((o) => addObject(o, true));
+      msg.objects.forEach((o) => (objects.has(o.id) ? objects.get(o.id).apply(o) : addObject(o, true)));
       break;
+    }
     case "heard":
       ear.accepted(); // der Satz ist angekommen: der Ring leuchtet kurz grün
       audio.swell(); // jemand hat geträumt: der Raum holt tief Luft
@@ -135,6 +151,9 @@ function handle(msg) {
       break;
     case "object":
       addObject(msg.object);
+      break;
+    case "morph":
+      morphObject(msg.from, { ...msg.object, shift: msg.shift });
       break;
     case "update":
       objects.get(msg.id)?.apply(msg);
@@ -162,7 +181,8 @@ function frame(now) {
   const shadows = [];
   let fresh = 0;
   focus.set(0, 0, 0);
-  for (const [id, obj] of objects) {
+  for (let [id, obj] of objects) {
+    if (obj.ready()) objects.set(id, (obj = create(obj.next, false, obj)));
     if (!obj.update(dt, t, fog)) objects.delete(id);
     else {
       shadows.push(obj.shadow());

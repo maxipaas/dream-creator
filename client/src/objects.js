@@ -51,8 +51,10 @@ uniform float uGait;    // Schritt-/Schlagphase, läuft mit dem zurückgelegten 
 uniform float uFlap;    // Flügelstellung -1 (unten) .. 1 (oben)
 uniform float uFluke;   // 1: Schwanzflosse auf und ab, 0: seitlich
 uniform float uTremble; // Zittern bei Angst
+uniform float uLive;    // 1 bewegt sich .. 0 hält still (kurz bevor es sich verwandelt)
 
 vec3 deform(vec3 p) {
+  vec3 rest = p;
   float t = uTime + uSeed;
   vec3 h = max(uHalf, vec3(0.001));
   float yn = clamp((p.y + h.y) / (2.0 * h.y), 0.0, 1.0);          // 0 unten, 1 oben
@@ -122,19 +124,20 @@ vec3 deform(vec3 p) {
 
   // Angst: feines Zittern
   p += vec3(sin(t * 41.0 + p.y * 9.0), sin(t * 37.0 + p.x * 7.0), sin(t * 43.0 + p.z * 8.0)) * uTremble * 0.006 * h.y;
-  return p;
+  return mix(rest, p, uLive);
 }
 `;
 
 const VERT = /* glsl */ `
 ${DEFORM_GLSL}
 uniform float uAppear, uImage, uMesh, uCondense, uDie;
+uniform float uMorph, uFlow, uFromSize; // Verwandlung: Anteil 0..1, Schwung unterwegs, bisherige Partikelgröße
 uniform vec3 uColA, uColB;
 uniform float uTint, uTurb, uFreq, uSpeed, uSink, uFloorY;
 uniform float uSize, uScale, uOpacity, uFogDensity;
 uniform float uVoice; // jemand spricht gerade: die Partikel zittern leicht mit
 uniform vec2 uDof;
-attribute vec3 aImage, aMesh, aColImg, aColMesh;
+attribute vec3 aImage, aMesh, aColImg, aColMesh, aFrom, aColFrom;
 attribute vec4 aRand;
 varying vec3 vColor;
 varying float vAlpha;
@@ -148,16 +151,20 @@ void main() {
     sin(tt * 1.3 + ph + position.y * uFreq),
     sin(tt * 1.1 + ph * 1.7 + position.x * uFreq),
     cos(tt * 1.2 + ph * 0.7 + position.z * uFreq)
-  );
+  ) * uLive;
 
   // Schwarm mit Gefühlsbewegung; sinkt bei Schwere ab, steigt bei Leichtigkeit
   vec3 swarm = position + wob * uTurb * 4.0;
-  swarm.y -= uSink * (0.5 + 0.5 * sin(tt * 0.4 + ph)) * 0.6;
+  swarm.y -= uLive * uSink * (0.5 + 0.5 * sin(tt * 0.4 + ph)) * 0.6;
 
   // Aufsteigen vom Boden
   float ap = stagger(uAppear, aRand.x);
   vec3 floorP = vec3(position.x * 3.0, uFloorY, position.z * 3.0);
   vec3 p = mix(floorP, swarm, ap);
+
+  // Verwandlung: die Partikel kommen aus der Gestalt, die eben noch hier war
+  float mo = stagger(uMorph, aRand.x);
+  p = mix(aFrom + wob * uTurb, p, mo);
 
   float mi = stagger(uImage, aRand.y);
   p = mix(p, aImage + wob * uTurb * 0.5, mi);
@@ -165,6 +172,8 @@ void main() {
   float mm = stagger(uMesh, aRand.z);
   vec3 onMesh = deform(aMesh) + wob * uTurb * 0.35 * (1.0 - uCondense);
   p = mix(p, onMesh, mm);
+  // unterwegs von der alten in die neue Gestalt treiben sie in Bögen statt auf geraden Linien
+  p += wob * uFlow * 4.0 * max(mo * (1.0 - mo), mi * (1.0 - mi)) * (1.0 - mm);
 
   // Vergehen: Partikel lösen sich und sinken zu Boden
   p += vec3(wob.x * 0.8, -1.2 - aRand.y * 2.5, wob.z * 0.8) * uDie * (0.4 + aRand.x);
@@ -182,6 +191,7 @@ void main() {
   vColor = mix(emo, mix(real, real * 0.55 + emo * 0.55, uTint), realW);
   // Dicht gepackte Partikel addieren sich; auf Bild und Modell gedämpft, damit helle Objekte nicht ausbrennen
   vColor *= mix(0.9, 0.3, realW);
+  vColor = mix(aColFrom, vColor, max(mo, realW));
 
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   float dist = -mv.z;
@@ -191,7 +201,7 @@ void main() {
   float coc = clamp(abs(dist - uDof.x) / uDof.x, 0.0, 1.5) * uDof.y;
   float blur = 1.0 + coc * 3.0;
   vAlpha = uOpacity * ap * (1.0 - uDie) * (1.0 - uCondense * 0.85) * twinkle * fog / pow(blur, 1.6);
-  gl_PointSize = uSize * (0.55 + aRand.y * 0.9) * blur * uScale / max(dist, 0.1);
+  gl_PointSize = mix(uFromSize, uSize, mo) * (0.55 + aRand.y * 0.9) * blur * uScale / max(dist, 0.1);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -254,7 +264,8 @@ export class DreamObject {
   static all = () => [];
 
   // lookup(id) liefert ein anderes Traumobjekt, z. B. das, auf dem dieses steht
-  constructor(data, parent, camera, lookup = () => null, quiet = false) {
+  // from: das Objekt, das sich in dieses verwandelt; es wird dabei abgelöst
+  constructor(data, parent, camera, lookup = () => null, quiet = false, from = null) {
     this.id = data.id;
     // Wie es gesagt wurde (nur bei Mikrofon-Eingabe): laut = größer und unruhiger, geflüstert = zart und
     // durchscheinend, schnell gesprochen = schnellere Bewegung, lebhafte Sprachmelodie = bewegtere Partikel
@@ -300,16 +311,28 @@ export class DreamObject {
     this.behavior = data.behavior || null;
 
     // Zielwerte der Stufen, die pro Bild weich angesteuert werden
-    this.want = { appear: 1, image: 0, mesh: 0, condense: 0, die: 0 };
+    this.want = { appear: 1, image: 0, mesh: 0, condense: 0, die: 0, morph: 1 };
     this.nextCondense = this.#span(this.pal.loose);
     this.condenseUntil = 0;
     this.meshReadyAt = 0;
 
     this.group = new THREE.Group();
     this.group.position.copy(this.home);
+    if (from) {
+      // an der jetzigen Stelle des alten weitermachen und mit dessen Schwung sanft ausrollen
+      const at = from.group.position, v = from.velXZ ?? { x: 0, z: 0 }, [sx, sz] = data.shift ?? [0, 0];
+      this.group.position.copy(at);
+      this.home.x = at.x + sx + v.x / 0.6;
+      this.home.z = at.z + sz + v.z / 0.6;
+      this.yaw = from.yaw;
+    }
     parent.add(this.group);
 
     this.#buildParticles();
+    if (from) {
+      this.#flowFrom(from);
+      from.dispose();
+    }
     this.solid = null;
     this.apply(data);
     if (!quiet) events.emit("appear", this);
@@ -353,6 +376,10 @@ export class DreamObject {
       uFluke: { value: FLUKE.test(this.kind) ? 1 : 0 },
       // Angst zittert, Wut und Verwirrung ein wenig
       uVoice: VOICE,
+      uLive: { value: 1 },
+      uMorph: { value: 1 },
+      uFlow: { value: 0 },
+      uFromSize: { value: 0 },
       uTremble: { value: ({ fear: 1, anger: 0.5, confusion: 0.4 }[this.emotion] ?? 0) * (0.4 + 0.6 * this.intensity) + 0.35 * Math.max(0, this.voice.loud) },
       uAppear: { value: 0 },
       uImage: { value: 0 },
@@ -387,7 +414,100 @@ export class DreamObject {
     this.group.add(this.points);
   }
 
+  // --- Verwandlung ---
+
+  // Gleich wird daraus etwas anderes: erst hält es inne, dann übernimmt ready() -> neues DreamObject(..., from)
+  loosen(data) {
+    this.next = data;
+    this.id = data.id;
+    this.want.condense = 0;
+  }
+
+  ready() {
+    return !!this.next && !this.dying && this.u.uLive.value < 0.03 && this.u.uCondense.value < 0.03;
+  }
+
+  // Ein Objekt hat durch eine Verwandlung eine neue ID: Bezüge mitnehmen (die Eule sitzt weiter auf dem Neuen)
+  rewire(oldId, newId) {
+    if (this.standsOn === oldId) this.standsOn = newId;
+    if (this.orbitAnchor === oldId) this.orbitAnchor = newId;
+    if (this.behavior?.target_id === oldId) this.behavior = { ...this.behavior, target_id: newId };
+    if (this.next) {
+      for (const k of ["stands_on", "anchor_id"]) if (this.next[k] === oldId) this.next[k] = newId;
+      if (this.next.behavior?.target_id === oldId) this.next.behavior = { ...this.next.behavior, target_id: newId };
+    }
+  }
+
+  // Wo jedes Partikel gerade ist und welche Farbe es hat: dieselbe Rechnung wie im Shader, für den Moment des Innehaltens
+  #capture() {
+    const at = (n) => this.points.geometry.attributes[n]?.array, u = this.u;
+    const swarm = at("position"), img = at("aImage"), mesh = at("aMesh"), cImg = at("aColImg"), cMesh = at("aColMesh");
+    const rand = at("aRand"), from = at("aFrom"), cFrom = at("aColFrom");
+    const pos = new Float32Array(COUNT * 3), col = new Float32Array(COUNT * 3);
+    const stagger = (x, r) => THREE.MathUtils.smoothstep((x - r * 0.45) / 0.55, 0, 1);
+    const mix = (a, b, k) => a + (b - a) * k;
+    const A = u.uColA.value.toArray(), B = u.uColB.value.toArray(), tint = u.uTint.value;
+    const roll = this.group.rotation.z, cr = Math.cos(roll), sr = Math.sin(roll);
+    const real = [0, 0, 0], emo = [0, 0, 0];
+    for (let i = 0; i < COUNT; i++) {
+      const j = i * 3, [rx, ry, rz] = [rand[i * 4], rand[i * 4 + 1], rand[i * 4 + 2]];
+      const ap = stagger(u.uAppear.value, rx), mo = from ? stagger(u.uMorph.value, rx) : 1;
+      const mi = stagger(u.uImage.value, ry), mm = stagger(u.uMesh.value, rz), w = Math.max(mi, mm);
+      for (let k = 0; k < 3; k++) {
+        const floor = k === 1 ? u.uFloorY.value : swarm[j + k] * 3;
+        let p = mix(floor, swarm[j + k], ap);
+        if (from) p = mix(from[j + k], p, mo);
+        pos[j + k] = mix(mix(p, img[j + k], mi), mesh[j + k], mm);
+        emo[k] = mix(A[k], B[k], rz);
+        real[k] = mix(cImg[j + k], cMesh[j + k], mm);
+      }
+      const dark = 1 - THREE.MathUtils.smoothstep(real[0] * 0.299 + real[1] * 0.587 + real[2] * 0.114, 0.02, 0.3);
+      for (let k = 0; k < 3; k++) {
+        const r = real[k] * (1 + 3 * dark) + emo[k] * 0.12 * dark;
+        const c = mix(emo[k], mix(r, r * 0.55 + emo[k] * 0.55, tint), w) * mix(0.9, 0.3, w);
+        col[j + k] = from ? mix(cFrom[j + k], c, Math.max(mo, w)) : c;
+      }
+      const x = pos[j], y = pos[j + 1]; // Kurvenlage des Alten übernehmen
+      pos[j] = x * cr - y * sr;
+      pos[j + 1] = x * sr + y * cr;
+    }
+    return { pos, col, rand };
+  }
+
+  #flowFrom(old) {
+    const { pos, col, rand } = old.#capture();
+    const geo = this.points.geometry, u = this.u;
+    geo.setAttribute("aFrom", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("aColFrom", new THREE.BufferAttribute(col, 3));
+    geo.attributes.aRand.array.set(rand); // jedes Partikel bleibt dasselbe und funkelt im selben Takt weiter
+    geo.boundingSphere.radius = Math.max(this.size, old.size) * 3;
+    u.uAppear.value = 1;
+    u.uLive.value = 0;
+    u.uMorph.value = 0;
+    u.uFlow.value = 0.12 * Math.max(this.size, old.size);
+    u.uFromSize.value = old.u.uSize.value;
+    this.want.morph = 0.5;
+    this.oldShadow = old.shadow();
+  }
+
+  dispose() {
+    const g = this.group;
+    this.parent.remove(g);
+    g.traverse((o) => {
+      o.geometry?.dispose();
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      mats.forEach((m) => {
+        m.map?.dispose();
+        m.dispose();
+      });
+    });
+  }
+
   apply(data) {
+    if (this.next) {
+      Object.assign(this.next, data); // gehört schon dem, was daraus wird
+      return;
+    }
     if ("behavior" in data) {
       this.behavior = data.behavior;
       // Wer jagt, folgt oder flieht, verlässt seine Kreisbahn oder seinen Platz (die Eule fliegt vom Klavier)
@@ -581,7 +701,7 @@ export class DreamObject {
     const shared = {
       uTime: this.u.uTime, uSeed: this.u.uSeed, uDeform: this.u.uDeform, uHalf: this.u.uHalf,
       uFwd: this.u.uFwd, uMove: this.u.uMove, uTurn: this.u.uTurn, uGait: this.u.uGait,
-      uFlap: this.u.uFlap, uFluke: this.u.uFluke, uTremble: this.u.uTremble,
+      uFlap: this.u.uFlap, uFluke: this.u.uFluke, uTremble: this.u.uTremble, uLive: this.u.uLive,
     };
     for (const m of meshes) {
       const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((orig) => {
@@ -638,7 +758,7 @@ export class DreamObject {
     u.uFogDensity.value = fogDensity;
 
     // Gelegentliches Verdichten zum festen Modell, sobald die Partikel auf der Oberfläche liegen
-    if (this.solid && !this.dying) {
+    if (this.solid && !this.dying && !this.next) {
       if (this.want.condense === 0 && t > this.meshReadyAt + this.nextCondense) {
         this.want.condense = 1;
         this.condenseUntil = t + this.#span(this.pal.solid);
@@ -658,7 +778,11 @@ export class DreamObject {
     u.uAppear.value = ease(u.uAppear.value, this.want.appear, 0.45);
     u.uImage.value = ease(u.uImage.value, this.want.image, 0.5);
     u.uMesh.value = ease(u.uMesh.value, this.want.mesh, 0.35);
-    u.uCondense.value = ease(u.uCondense.value, this.want.condense, this.pal.snap);
+    u.uCondense.value = ease(u.uCondense.value, this.want.condense, this.next ? 3 : this.pal.snap);
+    u.uLive.value = ease(u.uLive.value, this.next ? 0 : 1, this.next ? 2.2 : 0.8);
+    // Bis das neue Bild da ist, löst sich die alte Gestalt nur halb auf; dann fließt alles in die neue
+    if (this.want.image || this.want.mesh || t - this.bornAt > 12) this.want.morph = 1;
+    u.uMorph.value = ease(u.uMorph.value, this.want.morph, 0.5);
     u.uDie.value = ease(u.uDie.value, this.want.die, 0.35);
 
     if (this.solid) {
@@ -673,16 +797,7 @@ export class DreamObject {
     this.#place(dt, t);
 
     if (this.dying && u.uDie.value > 0.98) {
-      const g = this.group;
-      this.parent.remove(g);
-      g.traverse((o) => {
-        o.geometry?.dispose();
-        const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-        mats.forEach((m) => {
-          m.map?.dispose();
-          m.dispose();
-        });
-      });
+      this.dispose();
       return false;
     }
     return true;
@@ -694,7 +809,10 @@ export class DreamObject {
     const lift = Math.max(0, p.y - half.y);
     const body = 0.25 + 0.35 * u.uMesh.value + 0.4 * u.uCondense.value;
     const s = body * u.uAppear.value * (1 - u.uDie.value) * Math.exp(-lift * 0.35);
-    return [p.x, p.z, Math.max(half.x, half.z) * 1.3 + lift * 0.15, s];
+    const r = Math.max(half.x, half.z) * 1.3 + lift * 0.15;
+    if (!this.oldShadow) return [p.x, p.z, r, s];
+    const k = u.uMorph.value, old = this.oldShadow; // Verwandlung: der Schatten geht weich über
+    return [p.x, p.z, old[2] + (r - old[2]) * k, old[3] + (s - old[3]) * k];
   }
 
   // Halbe Höhe des Objekts: vor dem Modell geschätzt, danach exakt
@@ -799,8 +917,11 @@ export class DreamObject {
       target.y = this.#baseY(target);
     }
 
-    const k = 1 - Math.exp(-dt * (0.6 + ramp * 3.5));
+    // hält es vor einer Verwandlung inne, bleibt auch der Körper stehen, nicht nur die Beine
+    const k = (1 - Math.exp(-dt * (0.6 + ramp * 3.5))) * (this.next ? this.u.uLive.value : 1);
+    const y0 = p.y;
     p.lerp(target, this.standsOn ? 1 : k);
+    if (this.standsOn) p.y = y0 + (target.y - y0) * k; // ändert das Darunter seine Höhe, sinkt oder steigt es weich mit
 
     if (yawWant !== undefined) {
       let d = yawWant - this.yaw;

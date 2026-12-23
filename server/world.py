@@ -143,11 +143,14 @@ def _roomiest(candidates: list[tuple[float, float]], new: dict | None = None) ->
     return max(candidates, key=lambda c: _room(c, new))
 
 
-def _nudge(x: float, z: float, new: dict) -> tuple[float, float]:
-    """Ist die gewählte Stelle belegt, ein Stück zur Seite rücken: die nächste Stelle, an der nichts ineinander entsteht."""
+def _nudge(x: float, z: float, new: dict, view: dict | None = None, min_cam: float = 0.0) -> tuple[float, float]:
+    """Ist die gewählte Stelle belegt, ein Stück zur Seite rücken: die nächste Stelle, an der nichts ineinander entsteht.
+    Mit view bleibt sie außerdem mindestens min_cam von der Kamera entfernt."""
     if _room((x, z), new) >= GAP:
         return x, z
-    rings = [(x + math.cos(a) * r, z + math.sin(a) * r) for r in (0.8, 1.6, 2.4, 3.2) for a in (i * math.pi / 6 for i in range(12))]
+    rings = [(x + math.cos(a) * r, z + math.sin(a) * r) for r in (0.8, 1.6, 2.4, 3.2, 4.0, 5.0) for a in (i * math.pi / 6 for i in range(12))]
+    if view:
+        rings = [c for c in rings if math.dist(c, (view["x"], view["z"])) >= min_cam] or rings
     for c in rings:  # von innen nach außen: so wenig wie möglich verschieben
         if _room(c, new) >= GAP:
             return c
@@ -310,11 +313,87 @@ def names() -> list[str]:
     return sorted({o["name"] for o in objects.values()})
 
 
+def _entry(obj: dict, obj_mood: dict | None, position: list[float], **links) -> dict:
+    now = time.time()
+    return {
+        "id": uuid.uuid4().hex[:8],
+        "name": obj["name"],
+        "prompt": obj["prompt"],
+        "look": obj.get("look"),
+        "voice": obj.get("voice"),
+        "size": obj["size"],
+        "motion": obj["motion"],
+        "body": obj.get("body", "object"),
+        "placement": obj.get("placement") or "air",
+        "relation": obj.get("relation"),
+        "orbit": None,
+        "stands_on": None,
+        "anchor_id": None,
+        "offset": None,
+        # Das Gefühl der Äußerung färbt den Partikelschwarm, aus dem das Objekt entsteht
+        "emotion": (obj_mood or mood).get("emotion", "neutral"),
+        "intensity": (obj_mood or mood).get("intensity", 0.0),
+        "position": position,
+        "stage": "swarm",
+        "image_url": None,
+        "mesh_url": None,
+        "created": now,
+        "expires": now + random.uniform(*LIFE),
+        "sound": obj.get("sound"),
+        "sound_url": None,
+        "behavior": None,
+        **links,
+    }
+
+
+def transform(old: dict, obj: dict, obj_mood: dict | None = None, view: dict | None = None) -> tuple[dict, list[float]]:
+    """old wird zu obj: das Neue übernimmt Stelle, Kreisbahn, Unterlage und Verhalten, und alles, was sich auf das Alte
+    bezog, bezieht sich danach auf das Neue. Gibt das neue Objekt zurück und wie weit es dafür zur Seite rücken muss."""
+    view = view or viewer_pose()
+    objects.pop(old["id"], None)
+    ox, oz = _where(old)
+    x, z, y = ox, oz, _height(obj, obj.get("placement") or "air")
+    motion = obj["motion"]
+    links: dict = {}
+    base = objects.get(old["stands_on"]) if old["stands_on"] else None
+    if old["orbit"] and motion in ("walk", "swim", "fly", "float", "drift", "pulse", "spin"):
+        wider = max(0.0, _half(obj) - _half(old))
+        links = {"orbit": {**old["orbit"], "radius": round(old["orbit"]["radius"] + wider, 2)},
+                 "relation": old["relation"], "anchor_id": old["anchor_id"]}
+    elif base and motion not in ("walk", "swim", "fly", "drift", "fall"):
+        links = {"stands_on": base["id"], "relation": old["relation"]}
+        y = base["position"][1] + _half(base) + _half(obj)
+    else:
+        # Wird Kleines groß, rückt es etwas von der Kamera ab und nicht in seine Nachbarn hinein
+        dx, dz = x - view["x"], z - view["z"]
+        d, need = math.hypot(dx, dz) or 1.0, _clear(obj) * 0.8
+        if d < need:
+            x, z = view["x"] + dx / d * need, view["z"] + dz / d * need
+        if _half(obj) > _half(old):
+            x, z = _nudge(x, z, obj, view, need - 0.1)
+    if old["behavior"] and obj.get("body") in ("quadruped", "humanoid", "bird", "aquatic"):
+        links["behavior"] = old["behavior"]
+    entry = _entry(obj, obj_mood, [round(x, 2), round(y, 2), round(z, 2)], **links)
+    for o in objects.values():
+        for key in ("stands_on", "anchor_id"):
+            if o[key] == old["id"]:
+                o[key] = entry["id"]
+        if o["behavior"] and o["behavior"]["target_id"] == old["id"]:
+            o["behavior"] = {**o["behavior"], "target_id": entry["id"]}
+    objects[entry["id"]] = entry
+    return entry, [round(x - ox, 2), round(z - oz, 2)]
+
+
+def find(name: str | None, placed: dict[str, dict] | None = None) -> dict | None:
+    """Ein Objekt der Welt nach seinem Namen (nicht "ich"); bei mehreren gleichnamigen das jüngste."""
+    o = _find_anchor(name, placed or {})
+    return o if isinstance(o, dict) and o["id"] in objects else None
+
+
 def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] | None = None, view: dict | None = None) -> tuple[dict, list[str]]:
     """Legt ein neues Objekt an, platziert nach seinem räumlichen Bezug. Gibt das Objekt und die IDs verdrängter alter Objekte zurück.
     placed sammelt die Objekte derselben Äußerung, damit sie sich aufeinander beziehen können."""
     placed = placed if placed is not None else {}
-    oid = uuid.uuid4().hex[:8]
     position, orbit, stands_on = _place(obj, placed, view or viewer_pose())
     # Ein erneut erwähntes Objekt ("die Krähe auf dem Klavier") wird nicht so bald vergessen.
     # Bezugsobjekte wandern im Browser frei herum: dort wird die Lage relativ zu ihrer aktuellen Stelle gesetzt.
@@ -327,35 +406,8 @@ def add_object(obj: dict, obj_mood: dict | None = None, placed: dict[str, dict] 
                 anchor_id = a["id"]
                 ax, az = _where(a)  # relativ zur jetzigen Stelle des Bezugs, so wie er beim Platzieren genommen wurde
                 offset = [round(position[0] - ax, 2), round(position[1] - a["position"][1], 2), round(position[2] - az, 2)]
-    entry = {
-        "id": oid,
-        "name": obj["name"],
-        "prompt": obj["prompt"],
-        "look": obj.get("look"),
-        "voice": obj.get("voice"),
-        "size": obj["size"],
-        "motion": obj["motion"],
-        "body": obj.get("body", "object"),
-        "placement": obj.get("placement") or "air",
-        "relation": obj.get("relation"),
-        "orbit": orbit,
-        "stands_on": stands_on,
-        "anchor_id": anchor_id,
-        "offset": offset,
-        # Das Gefühl der Äußerung färbt den Partikelschwarm, aus dem das Objekt entsteht
-        "emotion": (obj_mood or mood).get("emotion", "neutral"),
-        "intensity": (obj_mood or mood).get("intensity", 0.0),
-        "position": position,
-        "stage": "swarm",
-        "image_url": None,
-        "mesh_url": None,
-        "created": time.time(),
-        "expires": time.time() + random.uniform(*LIFE),
-        "sound": obj.get("sound"),
-        "sound_url": None,
-        "behavior": None,
-    }
-    objects[oid] = entry
+    entry = _entry(obj, obj_mood, position, orbit=orbit, stands_on=stands_on, anchor_id=anchor_id, offset=offset)
+    objects[entry["id"]] = entry
     placed[obj["name"].strip().lower()] = entry
 
     removed = []
